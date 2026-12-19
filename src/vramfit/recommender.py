@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import math
 
-from vramfit.catalog import OPEN_MODEL_CATALOG, SUPPORTED_FAMILIES, SUPPORTED_TASKS
+from vramfit.catalog import filter_catalog
 from vramfit.memory import estimate_memory
 from vramfit.models import CatalogModel, GpuSpec, ModelRecommendation
 from vramfit.perf import estimate_inference_tok_s
@@ -31,22 +31,8 @@ def _filter_catalog(
     family: str | None = None,
     task: str | None = None,
 ) -> list[CatalogModel]:
-    models = list(OPEN_MODEL_CATALOG)
-    if family:
-        fam = family.strip().lower()
-        models = [m for m in models if m.family == fam or fam in m.display_name.lower()]
-        if not models:
-            raise ValueError(
-                f"Unknown model family '{family}'. Available: {', '.join(SUPPORTED_FAMILIES)}"
-            )
-    if task:
-        t = task.strip().lower()
-        if t not in SUPPORTED_TASKS:
-            raise ValueError(
-                f"Unknown task '{task}'. Available: {', '.join(SUPPORTED_TASKS)}"
-            )
-        models = [m for m in models if t in m.tasks]
-    else:
+    models = filter_catalog(family=family, task=task)
+    if not task:
         general_models = [m for m in models if "general" in m.tasks]
         if general_models:
             models = general_models

@@ -131,6 +131,26 @@ class TestGpuResolverAndRecommender(unittest.TestCase):
         ids_24gb = [p.model.spec.model_id for p in picks_24gb]
         self.assertTrue(any("Qwen3" in m for m in ids_24gb))
 
+    def test_first_time_user_aliases_and_shorthands(self) -> None:
+        # Short catalog names work offline without org prefix
+        r = estimate("qwen3:8b", quant="4bit", mode="inf", ctx=8192, gpu="4060ti 8gb")
+        self.assertEqual(r.quant, "q4_k_m")
+        self.assertEqual(r.mode, "inference")
+        self.assertTrue(r.fits_gpu)
+
+        # Training alias + 8bit quant alias
+        r_train = estimate("qwen3-8b", mode="train", quant="16bit", ctx=2048, gpu="a100 80gb")
+        self.assertEqual(r_train.mode, "full")
+        self.assertEqual(r_train.quant, "fp16")
+
+        # Family 'qwen3' and task alias 'code'
+        picks_q3 = recommend("4060ti 8gb", family="qwen3")
+        self.assertTrue(all("Qwen 3" in p.model.display_name for p in picks_q3))
+
+        picks_code = recommend("rtx4090", task="code")
+        self.assertGreaterEqual(len(picks_code), 1)
+        self.assertTrue(all("coding" in p.model.tasks for p in picks_code))
+
 
 if __name__ == "__main__":
     unittest.main()

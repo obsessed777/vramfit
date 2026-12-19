@@ -260,28 +260,45 @@ def render_recommendations(
 
 
 def render_gpu_list(gpus: tuple[GpuSpec, ...], console: Console | None = None) -> None:
-    """Print the built-in GPU catalog."""
+    """Print the built-in GPU catalog in a compact layout that fits 80-col terminals."""
     out = console or Console()
-    table = Table(title="Built-in GPU Profiles", title_justify="left", border_style="bright_black")
-    table.add_column("Key", style="bold cyan")
-    table.add_column("Name", style="white")
-    table.add_column("VRAM", justify="right")
-    table.add_column("Usable", justify="right")
-    table.add_column("Bandwidth", justify="right")
-    table.add_column("FP16 TFLOPS", justify="right")
-    table.add_column("Category", style="dim")
+    wide = out.width >= 95
+
+    table = Table(
+        title="Built-in GPU Profiles",
+        title_justify="left",
+        title_style="bold cyan",
+        border_style="bright_black",
+    )
+    table.add_column("Key", style="bold cyan", no_wrap=True)
+    table.add_column("Name", style="white", no_wrap=True)
+    table.add_column("VRAM", justify="right", no_wrap=True)
+    table.add_column("BW", justify="right", no_wrap=True)
+    table.add_column("TFLOPS", justify="right", no_wrap=True)
+    if wide:
+        table.add_column("Category", style="dim", no_wrap=True)
 
     for gpu in gpus:
-        table.add_row(
+        vram_str = (
+            f"{gpu.vram_gb:g}G ({gpu.usable_vram_gb:g}G)"
+            if gpu.usable_vram_gb != gpu.vram_gb
+            else f"{gpu.vram_gb:g} GB"
+        )
+        row = [
             gpu.key,
             gpu.name,
-            f"{gpu.vram_gb:g} GB",
-            f"{gpu.usable_vram_gb:g} GB",
+            vram_str,
             f"{gpu.bandwidth_gb_s:g} GB/s",
             f"{gpu.fp16_tflops:g}",
-            gpu.category,
-        )
+        ]
+        if wide:
+            row.append(gpu.category)
+        table.add_row(*row)
     out.print(table)
+    out.print(
+        "[dim]Tip: You can type natural names without quotes (e.g. `vramfit pick rtx 4060 ti 8gb`) "
+        "or any custom size (`24gb`).[/dim]"
+    )
 
 
 def render_model_list(

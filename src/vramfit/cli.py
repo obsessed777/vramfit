@@ -10,7 +10,7 @@ from rich.console import Console
 from rich.prompt import Prompt
 
 from vramfit import __version__, detect_local_gpu, estimate, recommend, resolve_gpu
-from vramfit.catalog import OPEN_MODEL_CATALOG, SUPPORTED_FAMILIES, SUPPORTED_TASKS
+from vramfit.catalog import filter_catalog
 from vramfit.gpus import GPU_CATALOG, find_matching_gpus
 from vramfit.hf_client import ModelConfigError
 from vramfit.models import GpuSpec
@@ -21,8 +21,14 @@ from vramfit.render import (
     render_recommendations,
 )
 
-def _merge_multiword_gpu_args(argv: list[str]) -> list[str]:
-    """Allow unquoted multi-word GPU names after -g / --gpu, e.g. `-g rtx 4060 ti 8gb`."""
+KNOWN_SUBCOMMANDS = {"check", "pick", "gpus", "models"}
+
+
+def _preprocess_argv(argv: list[str]) -> list[str]:
+    """Allow shorthand `vramfit <model>` (without `check`) and unquoted multi-word `-g`."""
+    if argv and argv[0] not in KNOWN_SUBCOMMANDS and not argv[0].startswith("-"):
+        argv = ["check", *argv]
+
     merged: list[str] = []
     i = 0
     while i < len(argv):
@@ -44,17 +50,40 @@ def _merge_multiword_gpu_args(argv: list[str]) -> list[str]:
 
 class _VramfitApp(typer.Typer):
     def __call__(self, *args, **kwargs):
-        sys.argv[1:] = _merge_multiword_gpu_args(sys.argv[1:])
+        sys.argv[1:] = _preprocess_argv(sys.argv[1:])
         return super().__call__(*args, **kwargs)
 
 
 app = _VramfitApp(
     name="vramfit",
-    help="Estimate LLM VRAM, GPU compatibility, speed, and pick the best local model for your GPU.",
+    help=(
+        "Estimate LLM VRAM, GPU compatibility, speed, and pick the best local model for your GPU.\n\n"
+        "Quick start: run `vramfit pick` to auto-detect your GPU, or `vramfit qwen3:8b` to check a model."
+    ),
     no_args_is_help=True,
     add_completion=False,
 )
 console = Console()
+
+
+def _version_callback(value: bool) -> None:
+    if value:
+        console.print(f"vramfit {__version__}")
+        raise typer.Exit()
+
+
+@app.callback()
+def _root_callback(
+    version: bool = typer.Option(
+        False,
+        "--version",
+        "-V",
+        help="Show vramfit version and exit.",
+        callback=_version_callback,
+        is_eager=True,
+    ),
+) -> None:
+    pass
 
 
 def main() -> None:
@@ -253,25 +282,11 @@ def models(
     as_json: bool = typer.Option(False, "--json", help="Print machine-readable JSON output"),
 ) -> None:
     """List all built-in open-weight LLM profiles used by `vramfit pick`."""
-    items = list(OPEN_MODEL_CATALOG)
-    if family:
-        fam = family.strip().lower()
-        items = [m for m in items if m.family == fam or fam in m.display_name.lower()]
-        if not items:
-            console.print(
-                f"[bold red]Error:[/bold red] Unknown family '{family}'. "
-                f"Available: {', '.join(SUPPORTED_FAMILIES)}"
-            )
-            raise typer.Exit(code=1)
-    if task:
-        t = task.strip().lower()
-        if t not in SUPPORTED_TASKS:
-            console.print(
-                f"[bold red]Error:[/bold red] Unknown task '{task}'. "
-                f"Available: {', '.join(SUPPORTED_TASKS)}"
-            )
-            raise typer.Exit(code=1)
-        items = [m for m in items if t in m.tasks]
+    try:
+        items = filter_catalog(family=family, task=task)
+    except ValueError as exc:
+        console.print(f"[bold red]Error:[/bold red] {exc}")
+        raise typer.Exit(code=1) from exc
 
     if as_json:
         payload = [

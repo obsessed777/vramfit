@@ -12,9 +12,48 @@ from vramfit.models import (
 
 BYTES_PER_GIB = 1024**3
 
+QUANT_ALIASES: dict[str, str] = {
+    "4bit": "q4_k_m",
+    "4b": "q4_k_m",
+    "q4": "q4_k_m",
+    "6bit": "q6_k",
+    "6b": "q6_k",
+    "q6": "q6_k",
+    "8bit": "int8",
+    "8b": "int8",
+    "q8": "q8_0",
+    "16bit": "fp16",
+    "16b": "fp16",
+    "half": "fp16",
+    "32bit": "fp32",
+    "32b": "fp32",
+    "float32": "fp32",
+    "float16": "fp16",
+    "bfloat16": "bf16",
+}
 
-def _validate_choice(name: str, value: str, allowed: dict[str, float]) -> str:
+MODE_ALIASES: dict[str, str] = {
+    "inf": "inference",
+    "infer": "inference",
+    "run": "inference",
+    "chat": "inference",
+    "train": "full",
+    "ft": "full",
+    "finetune": "full",
+    "fine-tune": "full",
+    "full-ft": "full",
+}
+
+
+def _validate_choice(
+    name: str,
+    value: str,
+    allowed: dict[str, float],
+    aliases: dict[str, str] | None = None,
+) -> str:
     key = value.strip().lower()
+    if aliases and key in aliases:
+        key = aliases[key]
     if key not in allowed:
         choices = ", ".join(sorted(allowed))
         raise ValueError(f"Unsupported {name} '{value}'. Allowed values: {choices}")
@@ -23,7 +62,7 @@ def _validate_choice(name: str, value: str, allowed: dict[str, float]) -> str:
 
 def calc_weights_gb(spec: ModelSpec, quant: str) -> float:
     """VRAM required to hold all model weights at the given quantization."""
-    q = _validate_choice("quant", quant, QUANT_BYTES_PER_PARAM)
+    q = _validate_choice("quant", quant, QUANT_BYTES_PER_PARAM, QUANT_ALIASES)
     return (spec.total_params * QUANT_BYTES_PER_PARAM[q]) / BYTES_PER_GIB
 
 
@@ -127,13 +166,14 @@ def estimate_memory(
         raise ValueError("Batch size must be positive.")
 
     mode_norm = mode.strip().lower()
+    mode_norm = MODE_ALIASES.get(mode_norm, mode_norm)
     if mode_norm not in VALID_MODES:
         raise ValueError(f"Unsupported mode '{mode}'. Allowed: {', '.join(VALID_MODES)}")
 
     # Mode-appropriate defaults
     if mode_norm == "inference":
-        q = _validate_choice("quant", quant or "fp16", QUANT_BYTES_PER_PARAM)
-        kq = _validate_choice("kv_quant", kv_quant or "fp16", KV_QUANT_BYTES)
+        q = _validate_choice("quant", quant or "fp16", QUANT_BYTES_PER_PARAM, QUANT_ALIASES)
+        kq = _validate_choice("kv_quant", kv_quant or "fp16", KV_QUANT_BYTES, QUANT_ALIASES)
         weights_gb = calc_weights_gb(spec, q)
         kv_cache_gb = calc_kv_cache_gb(spec, ctx=ctx, batch_size=batch_size, kv_quant=kq)
         activations_gb = calc_inference_activations_gb(spec, ctx=ctx, batch_size=batch_size)
@@ -157,7 +197,7 @@ def estimate_memory(
 
     # Training modes: full, lora, qlora
     default_quant = "nf4" if mode_norm == "qlora" else "bf16"
-    q = _validate_choice("quant", quant or default_quant, QUANT_BYTES_PER_PARAM)
+    q = _validate_choice("quant", quant or default_quant, QUANT_BYTES_PER_PARAM, QUANT_ALIASES)
     default_opt = "paged_adamw_8bit" if mode_norm == "qlora" else "adamw"
     opt = _validate_choice("optimizer", optimizer or default_opt, OPTIMIZER_BYTES_PER_PARAM)
     use_ckpt = True if grad_checkpointing is None else grad_checkpointing

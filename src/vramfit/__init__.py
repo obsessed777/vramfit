@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from dataclasses import replace
 
+from vramfit.catalog import find_catalog_model
 from vramfit.gpus import GPU_CATALOG, detect_local_gpu, get_comparison_gpus, resolve_gpu
 from vramfit.hf_client import ModelConfigError, load_model_spec
 from vramfit.memory import estimate_memory
@@ -54,11 +55,15 @@ def estimate(
     hf_token: str | None = None,
 ) -> EstimateReport:
     """Estimate VRAM, GPU compatibility, throughput, and fit limits for an LLM."""
-    spec = (
-        model
-        if isinstance(model, ModelSpec)
-        else load_model_spec(model, use_cache=use_cache, hf_token=hf_token)
-    )
+    if isinstance(model, ModelSpec):
+        spec = model
+    else:
+        catalog_hit = find_catalog_model(model)
+        spec = (
+            catalog_hit.spec
+            if catalog_hit is not None
+            else load_model_spec(model, use_cache=use_cache, hf_token=hf_token)
+        )
     target_gpu = (
         gpu
         if isinstance(gpu, GpuSpec) or gpu is None

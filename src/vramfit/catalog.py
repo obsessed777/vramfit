@@ -558,3 +558,69 @@ OPEN_MODEL_CATALOG: tuple[CatalogModel, ...] = (
 
 SUPPORTED_FAMILIES: tuple[str, ...] = tuple(sorted({m.family for m in OPEN_MODEL_CATALOG}))
 SUPPORTED_TASKS: tuple[str, ...] = ("general", "chat", "coding", "reasoning")
+
+TASK_ALIASES: dict[str, str] = {
+    "code": "coding",
+    "dev": "coding",
+    "programming": "coding",
+    "reason": "reasoning",
+    "think": "reasoning",
+    "math": "reasoning",
+    "all": "general",
+    "default": "general",
+}
+
+
+def _norm_key(text: str) -> str:
+    return "".join(ch for ch in text.lower() if ch.isalnum())
+
+
+def normalize_task(task: str) -> str:
+    t = task.strip().lower()
+    t = TASK_ALIASES.get(t, t)
+    if t not in SUPPORTED_TASKS:
+        raise ValueError(f"Unknown task '{task}'. Available: {', '.join(SUPPORTED_TASKS)}")
+    return t
+
+
+def filter_catalog(
+    family: str | None = None,
+    task: str | None = None,
+) -> list[CatalogModel]:
+    """Filter built-in catalog by family (supports 'qwen3', 'llama3', etc.) and task."""
+    models = list(OPEN_MODEL_CATALOG)
+    if family:
+        fam_norm = _norm_key(family)
+        models = [
+            m
+            for m in models
+            if m.family == fam_norm
+            or fam_norm in _norm_key(m.display_name)
+            or fam_norm in _norm_key(m.spec.model_id)
+        ]
+        if not models:
+            raise ValueError(
+                f"Unknown model family '{family}'. Available: {', '.join(SUPPORTED_FAMILIES)}"
+            )
+    if task:
+        t = normalize_task(task)
+        models = [m for m in models if t in m.tasks]
+    return models
+
+
+def find_catalog_model(query: str) -> CatalogModel | None:
+    """Resolve short names like 'qwen3:8b', 'qwen3-8b', or 'llama-3.1-8b' from built-in catalog."""
+    q_raw = query.strip().lower()
+    q_norm = _norm_key(query)
+    for m in OPEN_MODEL_CATALOG:
+        repo_short = m.spec.model_id.split("/")[-1].lower()
+        if (
+            q_raw == m.spec.model_id.lower()
+            or q_raw == m.ollama_tag.lower()
+            or q_raw == repo_short
+            or q_norm == _norm_key(m.display_name)
+            or q_norm == _norm_key(m.ollama_tag)
+            or q_norm == _norm_key(repo_short)
+        ):
+            return m
+    return None
