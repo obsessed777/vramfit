@@ -80,7 +80,7 @@ vramfit https://huggingface.co/HuggingFaceTB/SmolLM2-1.7B-Instruct --mode qlora 
 vramfit https://huggingface.co/Qwen/Qwen2.5-7B-Instruct-AWQ --ctx 8192
 ```
 
-![vramfit CLI output](assets/cli_demo.png)
+![vramfit CLI output](assets/cli_demo.svg)
 
 ### 4. Browse Built-in GPUs & Models
 
