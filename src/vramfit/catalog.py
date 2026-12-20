@@ -1,9 +1,12 @@
 from __future__ import annotations
 
+import json
+from pathlib import Path
+
 from vramfit.models import CatalogModel, ModelSpec
 
 # Curated open-weight LLM catalog with real architectural parameters for instant offline picks.
-OPEN_MODEL_CATALOG: tuple[CatalogModel, ...] = (
+_CURATED_MODEL_CATALOG: tuple[CatalogModel, ...] = (
     # --- Qwen 3 family (2025) ---
     CatalogModel(
         spec=ModelSpec(
@@ -653,6 +656,42 @@ OPEN_MODEL_CATALOG: tuple[CatalogModel, ...] = (
         ollama_tag="phi4:14b",
     ),
 )
+
+def _load_trending_models() -> tuple[CatalogModel, ...]:
+    """Load optional weekly-synced trending HF models bundled alongside catalog.py."""
+    path = Path(__file__).with_name("trending_catalog.json")
+    if not path.is_file():
+        return ()
+    try:
+        raw = json.loads(path.read_text(encoding="utf-8"))
+        if not isinstance(raw, list):
+            return ()
+        extras: list[CatalogModel] = []
+        existing = {m.spec.model_id.lower() for m in _CURATED_MODEL_CATALOG}
+        for item in raw:
+            spec_dict = item.get("spec")
+            if not isinstance(spec_dict, dict):
+                continue
+            spec = ModelSpec(**spec_dict)
+            if spec.model_id.lower() in existing:
+                continue
+            extras.append(
+                CatalogModel(
+                    spec=spec,
+                    family=str(item.get("family", "community")),
+                    display_name=str(item.get("display_name", spec.model_id.split("/")[-1])),
+                    quality_score=float(item.get("quality_score", 70.0)),
+                    tasks=tuple(item.get("tasks") or ("general", "chat")),
+                    ollama_tag=str(item.get("ollama_tag", "")),
+                )
+            )
+            existing.add(spec.model_id.lower())
+        return tuple(extras)
+    except (OSError, json.JSONDecodeError, TypeError, ValueError):
+        return ()
+
+
+OPEN_MODEL_CATALOG: tuple[CatalogModel, ...] = _CURATED_MODEL_CATALOG + _load_trending_models()
 
 SUPPORTED_FAMILIES: tuple[str, ...] = tuple(sorted({m.family for m in OPEN_MODEL_CATALOG}))
 SUPPORTED_TASKS: tuple[str, ...] = ("general", "chat", "coding", "reasoning")

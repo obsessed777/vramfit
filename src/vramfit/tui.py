@@ -15,7 +15,13 @@ from textual.widgets import DataTable, Input, Static
 
 from vramfit.catalog import OPEN_MODEL_CATALOG, SUPPORTED_FAMILIES, find_catalog_model
 from vramfit.gpus import GPU_CATALOG, detect_local_gpu, resolve_gpu
-from vramfit.hf_client import ModelConfigError, load_model_spec, normalize_hf_model_id
+from vramfit.hf_client import (
+    ModelConfigError,
+    load_model_spec,
+    load_saved_custom_specs,
+    normalize_hf_model_id,
+    save_custom_specs,
+)
 from vramfit.memory import estimate_memory
 from vramfit.models import CatalogModel, EstimateReport, GpuFitResult, GpuSpec
 from vramfit.perf import evaluate_gpu_fit
@@ -531,6 +537,20 @@ class VramfitTUI(App[None]):
         self._family_idx = 0
         self._search_query = ""
         self._custom_models: list[CatalogModel] = []
+        for spec in load_saved_custom_specs():
+            short_name = spec.model_id.split("/")[-1]
+            if len(short_name) > 24:
+                short_name = short_name[:22] + "…"
+            self._custom_models.append(
+                CatalogModel(
+                    spec=spec,
+                    family="hf",
+                    display_name=short_name,
+                    quality_score=99.0,
+                    tasks=("general", "chat", "coding", "reasoning"),
+                    ollama_tag="",
+                )
+            )
         self._rows: list[_RowEntry] = []
         self._current_cmd = ""
 
@@ -814,10 +834,13 @@ class VramfitTUI(App[None]):
         if self.active_mode == "inference" and m.ollama_tag:
             cmd = f"ollama run {m.ollama_tag}"
         else:
-            tok_flag = f" --tokens {_tokens_label(self.active_tokens)}" if self.active_mode != "inference" else ""
-            cmd = f"vramfit check {m.spec.model_id} --mode {self.active_mode} --ctx {rep.ctx}{tok_flag}"
+            tok_flag = f" -t {_tokens_label(self.active_tokens)}" if self.active_mode != "inference" else ""
+            mode_flag = f" -m {self.active_mode}" if self.active_mode != "inference" else ""
+            cmd = f"vramfit {m.spec.model_id}{mode_flag} --ctx {rep.ctx}{tok_flag}"
         self._current_cmd = cmd
-        self.query_one("#cmd-box", Static).update(f"$ {cmd}")
+        max_cmd_chars = max(24, int((self.size.width or 100) * 0.36) - 6)
+        display_cmd = cmd if len(cmd) <= max_cmd_chars else cmd[: max_cmd_chars - 1] + "…"
+        self.query_one("#cmd-box", Static).update(f"$ {display_cmd}")
 
     def on_key(self, event: events.Key) -> None:
         """Support hotkeys on Russian keyboard layout when not typing in an Input."""
@@ -907,6 +930,7 @@ class VramfitTUI(App[None]):
                 m.spec.model_id != model.spec.model_id for m in self._custom_models
             ):
                 self._custom_models.insert(0, model)
+                save_custom_specs([m.spec for m in self._custom_models])
             self._search_query = ""
             self._family_idx = 0
             self._refresh_all()

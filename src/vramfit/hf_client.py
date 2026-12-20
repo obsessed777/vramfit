@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from dataclasses import asdict
 import json
 import os
 import re
@@ -11,6 +12,7 @@ from vramfit.models import ModelSpec
 
 HF_CONFIG_URL = "https://huggingface.co/{model_id}/resolve/main/config.json"
 DEFAULT_CACHE_DIR = Path.home() / ".cache" / "vramfit"
+CUSTOM_MODELS_FILE = DEFAULT_CACHE_DIR / "custom_models.json"
 
 _HF_URL_RE = re.compile(
     r"^https?://(?:www\.)?huggingface\.co/([^/\s]+/[^/\s]+)(?:/.*)?$",
@@ -221,3 +223,30 @@ def load_model_spec(
     """Convenience helper: fetch config.json and parse it into a ModelSpec."""
     config = fetch_hf_config(model_id_or_path, use_cache=use_cache, hf_token=hf_token)
     return parse_hf_config(model_id_or_path, config)
+
+
+def load_saved_custom_specs(path: Path = CUSTOM_MODELS_FILE) -> list[ModelSpec]:
+    """Load user-added Hugging Face ModelSpecs saved between TUI sessions."""
+    if not path.is_file():
+        return []
+    try:
+        raw = json.loads(path.read_text(encoding="utf-8"))
+        if not isinstance(raw, list):
+            return []
+        specs: list[ModelSpec] = []
+        for item in raw:
+            if isinstance(item, dict) and "model_id" in item:
+                specs.append(ModelSpec(**item))
+        return specs
+    except (OSError, json.JSONDecodeError, TypeError):
+        return []
+
+
+def save_custom_specs(specs: list[ModelSpec], path: Path = CUSTOM_MODELS_FILE) -> None:
+    """Persist user-added Hugging Face ModelSpecs to ~/.cache/vramfit/custom_models.json."""
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        payload = [asdict(s) for s in specs]
+        path.write_text(json.dumps(payload, indent=2), encoding="utf-8")
+    except OSError:
+        pass
