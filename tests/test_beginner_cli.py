@@ -121,17 +121,25 @@ class TestHeadlessTUI(unittest.TestCase):
                 self.assertEqual(tui.active_gpu.key, "rtx4060ti8")
                 self.assertEqual(tui.active_mode, "inference")
 
-                # Navigate and cycle mode, quant, ctx, family, gpu
+                # Navigate and cycle mode, quant, ctx, tokens, family
                 await pilot.press("down")
                 await pilot.press("m")
                 self.assertEqual(tui.active_mode, "qlora")
+                await pilot.press("t")
+                self.assertEqual(tui.active_tokens, 100_000_000)
                 await pilot.press("q")
                 self.assertEqual(tui.active_quant, "q4_k_m")
                 await pilot.press("c")
                 self.assertEqual(tui.active_ctx, 16384)
                 await pilot.press("f")
                 self.assertNotEqual(tui.active_family, "all")
+
+                # Open full 39-GPU picker modal, select a different GPU via down + enter
                 await pilot.press("g")
+                await pilot.pause()
+                await pilot.press("down")
+                await pilot.press("enter")
+                await pilot.pause()
                 self.assertNotEqual(tui.active_gpu.key, "rtx4060ti8")
 
                 # Copy command action

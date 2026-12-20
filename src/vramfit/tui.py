@@ -6,30 +6,22 @@ from rich.text import Text
 from textual.app import App, ComposeResult
 from textual.binding import Binding
 from textual.containers import Horizontal, Vertical
+from textual.screen import ModalScreen
 from textual.widgets import DataTable, Input, Static
 
 from vramfit.catalog import OPEN_MODEL_CATALOG, SUPPORTED_FAMILIES
-from vramfit.gpus import detect_local_gpu, resolve_gpu
+from vramfit.gpus import GPU_CATALOG, detect_local_gpu, resolve_gpu
 from vramfit.memory import estimate_memory
 from vramfit.models import CatalogModel, EstimateReport, GpuFitResult, GpuSpec
 from vramfit.perf import evaluate_gpu_fit
 from vramfit.recommender import recommend_models
 from vramfit.solver import solve_fit_limits
 
-MODES = ("inference", "qlora", "lora")
+MODES = ("inference", "qlora", "lora", "full")
 QUANTS = ("auto", "q4_k_m", "q6_k", "int8", "bf16")
 CTX_STEPS = (4096, 8192, 16384, 32768)
+TOKEN_BUDGETS = (1_000_000, 10_000_000, 100_000_000, 1_000_000_000)
 FAMILIES = ("all", *SUPPORTED_FAMILIES)
-QUICK_GPU_KEYS = (
-    "rtx4060ti8",
-    "rtx3060",
-    "rtx4060ti16",
-    "rtx4090",
-    "rtx5090",
-    "m3_max_36",
-    "a100_80",
-    "h100",
-)
 
 
 @dataclass(frozen=True)
@@ -95,6 +87,152 @@ def _solid_mini_bar(fraction: float, status: str, width: int = 8) -> Text:
 
 def _ctx_label(ctx: int) -> str:
     return f"{ctx // 1024}k" if ctx >= 1024 and ctx % 1024 == 0 else str(ctx)
+
+
+def _tokens_label(tokens: int) -> str:
+    if tokens >= 1_000_000_000:
+        return f"{tokens // 1_000_000_000}B"
+    if tokens >= 1_000_000:
+        return f"{tokens // 1_000_000}M"
+    return f"{tokens // 1_000}K"
+
+
+def _hours_label(hours: float) -> str:
+    if hours < 1.0:
+        return f"~{max(1, round(hours * 60))}m"
+    if hours < 24.0:
+        return f"~{hours:.1f}h"
+    return f"~{hours / 24.0:.1f}d"
+
+
+class GpuPickerModal(ModalScreen[GpuSpec | None]):
+    """btop-styled searchable overlay listing all 39 built-in GPUs."""
+
+    CSS = """
+    GpuPickerModal {
+        align: center middle;
+        background: rgba(10, 12, 20, 0.78);
+    }
+    #gpu-modal-box {
+        width: 82%;
+        max-width: 96;
+        height: 82%;
+        background: #0f111a;
+        border: round #56d4dd;
+        border-title-color: #56d4dd;
+        border-title-style: bold;
+        padding: 0 1;
+    }
+    #gpu-search {
+        height: 3;
+        background: #161925;
+        border: solid #3b4261;
+        color: #c0caf5;
+        margin-bottom: 0;
+    }
+    #gpu-search:focus {
+        border: solid #56d4dd;
+    }
+    #gpu-modal-table {
+        height: 1fr;
+        background: #0f111a;
+    }
+    #gpu-modal-hint {
+        height: 1;
+        color: #7982a9;
+        padding: 0 1;
+    }
+    """
+
+    BINDINGS = [
+        Binding("escape", "cancel", "Cancel", show=False),
+    ]
+
+    def __init__(self, current_gpu: GpuSpec) -> None:
+        super().__init__()
+        self._current_gpu = current_gpu
+        self._filtered: list[GpuSpec] = list(GPU_CATALOG)
+
+    def compose(self) -> ComposeResult:
+        with Vertical(id="gpu-modal-box"):
+            yield Input(
+                placeholder=f"Search {len(GPU_CATALOG)} GPUs (e.g. 4060, 4090, mac, amd, h100)...",
+                id="gpu-search",
+            )
+            yield DataTable(id="gpu-modal-table", cursor_type="row", zebra_stripes=False)
+            yield Static(
+                "[bold #56d4dd]\\[↑/↓][/] Navigate  "
+                "[bold #56d4dd]\\[Enter][/] Select GPU  "
+                "[bold #56d4dd]\\[Esc][/] Close",
+                id="gpu-modal-hint",
+            )
+
+    def on_mount(self) -> None:
+        self.query_one("#gpu-modal-box", Vertical).border_title = (
+            f"Select GPU ({len(GPU_CATALOG)} profiles)"
+        )
+        table = self.query_one("#gpu-modal-table", DataTable)
+        table.add_columns("KEY", "GPU NAME", "VRAM", "BW", "TFLOPS", "CATEGORY")
+        self._populate("")
+        table.focus()
+
+    def _populate(self, query: str) -> None:
+        q = query.strip().lower()
+        if q:
+            tokens = q.split()
+            self._filtered = [
+                g
+                for g in GPU_CATALOG
+                if all(
+                    tok in f"{g.key} {g.name} {g.category} {' '.join(g.aliases)}".lower()
+                    for tok in tokens
+                )
+            ]
+        else:
+            self._filtered = list(GPU_CATALOG)
+
+        table = self.query_one("#gpu-modal-table", DataTable)
+        table.clear()
+        current_idx = 0
+        for idx, g in enumerate(self._filtered):
+            if g.key == self._current_gpu.key:
+                current_idx = idx
+            vram_txt = (
+                f"{g.vram_gb:g}G ({g.usable_vram_gb:g}G)"
+                if g.usable_vram_gb != g.vram_gb
+                else f"{g.vram_gb:g} GB"
+            )
+            marker = "● " if g.key == self._current_gpu.key else "  "
+            table.add_row(
+                Text(marker + g.key, style="bold #3dd68c" if g.key == self._current_gpu.key else "#56d4dd"),
+                g.name,
+                vram_txt,
+                f"{g.bandwidth_gb_s:g} GB/s",
+                f"{g.fp16_tflops:g}",
+                Text(g.category, style="#7982a9"),
+            )
+        if self._filtered:
+            table.move_cursor(row=current_idx)
+
+    def on_input_changed(self, event: Input.Changed) -> None:
+        if event.input.id == "gpu-search":
+            self._populate(event.value)
+
+    def on_input_submitted(self, event: Input.Submitted) -> None:
+        if event.input.id == "gpu-search":
+            if len(self._filtered) == 1:
+                self.dismiss(self._filtered[0])
+            else:
+                self.query_one("#gpu-modal-table", DataTable).focus()
+
+    def on_data_table_row_selected(self, event: DataTable.RowSelected) -> None:
+        if event.data_table.id == "gpu-modal-table":
+            idx = event.cursor_row
+            if 0 <= idx < len(self._filtered):
+                self.dismiss(self._filtered[idx])
+
+    def action_cancel(self) -> None:
+        self.dismiss(None)
 
 
 # btop-style RGB gradient palettes
@@ -227,27 +365,21 @@ class VramfitTUI(App[None]):
         Binding("m", "cycle_mode", "Mode", show=False),
         Binding("q", "cycle_quant", "Quant", show=False),
         Binding("c", "cycle_ctx", "Ctx", show=False),
+        Binding("t", "cycle_tokens", "Tokens", show=False),
         Binding("f", "cycle_family", "Family", show=False),
-        Binding("g", "cycle_gpu", "GPU", show=False),
+        Binding("g", "open_gpu_picker", "GPUs", show=False),
         Binding("enter", "copy_command", "Copy", show=False),
         Binding("escape", "close_search_or_quit", "Quit", show=False),
     ]
 
     def __init__(self, initial_gpu: GpuSpec | None = None, auto_detected: bool = False) -> None:
         super().__init__()
-        self._gpu_list: list[GpuSpec] = []
-        if initial_gpu is not None:
-            self._gpu_list.append(initial_gpu)
-        for key in QUICK_GPU_KEYS:
-            spec = resolve_gpu(key)
-            if all(g.key != spec.key for g in self._gpu_list):
-                self._gpu_list.append(spec)
-
-        self._gpu_idx = 0
+        self._active_gpu: GpuSpec = initial_gpu or resolve_gpu("rtx4090")
         self._auto_detected_key = initial_gpu.key if (initial_gpu and auto_detected) else None
         self._mode_idx = 0
         self._quant_idx = 0
         self._ctx_idx = 1  # 8192
+        self._tokens_idx = 1  # 10M tokens
         self._family_idx = 0
         self._search_query = ""
         self._rows: list[_RowEntry] = []
@@ -255,7 +387,7 @@ class VramfitTUI(App[None]):
 
     @property
     def active_gpu(self) -> GpuSpec:
-        return self._gpu_list[self._gpu_idx]
+        return self._active_gpu
 
     @property
     def active_mode(self) -> str:
@@ -268,6 +400,10 @@ class VramfitTUI(App[None]):
     @property
     def active_ctx(self) -> int:
         return CTX_STEPS[self._ctx_idx]
+
+    @property
+    def active_tokens(self) -> int:
+        return TOKEN_BUDGETS[self._tokens_idx]
 
     @property
     def active_family(self) -> str:
@@ -297,8 +433,9 @@ class VramfitTUI(App[None]):
             "[bold #56d4dd]\\[m][/] Mode  "
             "[bold #56d4dd]\\[q][/] Quant  "
             "[bold #56d4dd]\\[c][/] Ctx  "
+            "[bold #56d4dd]\\[t][/] Tokens  "
             "[bold #56d4dd]\\[f][/] Family  "
-            "[bold #56d4dd]\\[g][/] GPU  "
+            "[bold #56d4dd]\\[g][/] GPUs  "
             "[bold #56d4dd]\\[/][/] Search  "
             "[bold #56d4dd]\\[Enter][/] Copy  "
             "[bold #56d4dd]\\[Esc][/] Quit",
@@ -317,7 +454,7 @@ class VramfitTUI(App[None]):
     def _pick_auto_quant(self, model: CatalogModel) -> str:
         if self.active_mode == "qlora":
             return "nf4"
-        if self.active_mode == "lora":
+        if self.active_mode in ("lora", "full"):
             return "bf16"
         for q in ("bf16", "int8", "q6_k", "q4_k_m"):
             rep = estimate_memory(
@@ -338,9 +475,14 @@ class VramfitTUI(App[None]):
             f"GPU: {gpu.name} • {gpu.bandwidth_gb_s:g} GB/s • {gpu.fp16_tflops:g} TFLOPS{auto_str}"
         )
         fam_str = f" | Fam: {self.active_family}" if self.active_family != "all" else ""
+        tok_str = (
+            f" | Tok: {_tokens_label(self.active_tokens)}"
+            if self.active_mode != "inference"
+            else ""
+        )
         gpu_box.border_subtitle = (
             f"Mode: {self.active_mode.upper()} | Quant: {self.active_quant.upper()} | "
-            f"Ctx: {_ctx_label(self.active_ctx)}{fam_str}"
+            f"Ctx: {_ctx_label(self.active_ctx)}{tok_str}{fam_str}"
         )
 
         # Sweet spot calculation in inference mode
@@ -364,7 +506,8 @@ class VramfitTUI(App[None]):
             quant = self._pick_auto_quant(m) if self.active_quant == "auto" else self.active_quant
             ctx = min(self.active_ctx, m.spec.max_position_embeddings)
             rep = estimate_memory(m.spec, mode=self.active_mode, quant=quant, ctx=ctx)
-            fit = evaluate_gpu_fit(rep, gpu)
+            tok_budget = self.active_tokens if self.active_mode != "inference" else None
+            fit = evaluate_gpu_fit(rep, gpu, tokens=tok_budget)
             entries.append(
                 _RowEntry(
                     model=m,
@@ -402,7 +545,12 @@ class VramfitTUI(App[None]):
             vram_cell = _solid_mini_bar(fit.utilization, fit.status, width=7)
             vram_cell.append(f" {pct:3.0f}%", style="#f7768e" if fit.status == "oom" else "#c0caf5")
 
-            speed_txt = "—" if fit.status == "oom" else f"~{fit.est_tok_s:.0f} t/s"
+            if fit.status == "oom":
+                speed_txt = "—"
+            elif fit.train_hours is not None:
+                speed_txt = f"{_hours_label(fit.train_hours)}"
+            else:
+                speed_txt = f"~{fit.est_tok_s:.0f} t/s"
             if entry.is_sweet_spot:
                 status_cell = Text("★ Sweet Spot", style="bold #3dd68c")
             elif fit.status == "fits":
@@ -490,11 +638,20 @@ class VramfitTUI(App[None]):
         # 3. Update right-bottom Limits & Run panel
         if fit.status != "oom":
             limits = solve_fit_limits(rep, gpu)
-            lim_text = (
-                f"Max batch: [bold #ffffff]{limits.max_batch_size}[/]  |  "
-                f"Max ctx: [bold #ffffff]{limits.max_ctx:,}[/]\n"
-                f"[#7982a9]Run command (Enter to copy):[/]"
-            )
+            if fit.train_hours is not None:
+                tok_lbl = _tokens_label(self.active_tokens)
+                lim_text = (
+                    f"Max batch: [bold #ffffff]{limits.max_batch_size}[/] | "
+                    f"Max ctx: [bold #ffffff]{limits.max_ctx:,}[/]\n"
+                    f"Train [bold #e0af68]{tok_lbl} tok[/]: [bold #3dd68c]{_hours_label(fit.train_hours)}[/] "
+                    f"([#a9b1d6]~{fit.est_tok_s:.0f} t/s[/])"
+                )
+            else:
+                lim_text = (
+                    f"Max batch: [bold #ffffff]{limits.max_batch_size}[/] | "
+                    f"Max ctx: [bold #ffffff]{limits.max_ctx:,}[/]\n"
+                    f"[#7982a9]Run command (Enter to copy):[/]"
+                )
         else:
             lim_text = (
                 "[bold #f7768e]Exceeds GPU VRAM[/] — try 4-bit or smaller model\n"
@@ -502,11 +659,11 @@ class VramfitTUI(App[None]):
             )
         self.query_one("#limits-info", Static).update(lim_text)
 
-        cmd = (
-            f"ollama run {m.ollama_tag}"
-            if (self.active_mode == "inference" and m.ollama_tag)
-            else f"vramfit check {m.spec.model_id} --mode {self.active_mode} --ctx {rep.ctx}"
-        )
+        if self.active_mode == "inference" and m.ollama_tag:
+            cmd = f"ollama run {m.ollama_tag}"
+        else:
+            tok_flag = f" --tokens {_tokens_label(self.active_tokens)}" if self.active_mode != "inference" else ""
+            cmd = f"vramfit check {m.spec.model_id} --mode {self.active_mode} --ctx {rep.ctx}{tok_flag}"
         self._current_cmd = cmd
         self.query_one("#cmd-box", Static).update(f"$ {cmd}")
 
@@ -556,13 +713,24 @@ class VramfitTUI(App[None]):
         self._ctx_idx = (self._ctx_idx + 1) % len(CTX_STEPS)
         self._refresh_all()
 
+    def action_cycle_tokens(self) -> None:
+        self._tokens_idx = (self._tokens_idx + 1) % len(TOKEN_BUDGETS)
+        if self.active_mode == "inference":
+            self._mode_idx = 1  # jump to QLoRA if user presses 't'
+        self._refresh_all()
+
     def action_cycle_family(self) -> None:
         self._family_idx = (self._family_idx + 1) % len(FAMILIES)
         self._refresh_all()
 
-    def action_cycle_gpu(self) -> None:
-        self._gpu_idx = (self._gpu_idx + 1) % len(self._gpu_list)
-        self._refresh_all()
+    def action_open_gpu_picker(self) -> None:
+        def _on_picked(selected: GpuSpec | None) -> None:
+            if selected is not None:
+                self._active_gpu = selected
+                self._refresh_all()
+                self.notify(f"GPU switched to {selected.name}", timeout=2)
+
+        self.push_screen(GpuPickerModal(self.active_gpu), _on_picked)
 
     def action_copy_command(self) -> None:
         if not self._current_cmd:
