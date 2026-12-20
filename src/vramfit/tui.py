@@ -3,6 +3,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 
 from rich.text import Text
+from textual import events
 from textual.app import App, ComposeResult
 from textual.binding import Binding
 from textual.containers import Horizontal, Vertical
@@ -372,6 +373,17 @@ class VramfitTUI(App[None]):
         Binding("escape", "close_search_or_quit", "Quit", show=False),
     ]
 
+    # Russian (ЙЦУКЕН) physical key fallback so hotkeys work without switching layout
+    _RU_HOTKEYS: dict[str, str] = {
+        "ь": "cycle_mode",      # m
+        "й": "cycle_quant",     # q
+        "с": "cycle_ctx",       # c
+        "е": "cycle_tokens",    # t
+        "а": "cycle_family",    # f
+        "п": "open_gpu_picker", # g
+        ".": "toggle_search",   # / (Windows RU layout key next to Right Shift)
+    }
+
     def __init__(self, initial_gpu: GpuSpec | None = None, auto_detected: bool = False) -> None:
         super().__init__()
         self._active_gpu: GpuSpec = initial_gpu or resolve_gpu("rtx4090")
@@ -666,6 +678,16 @@ class VramfitTUI(App[None]):
             cmd = f"vramfit check {m.spec.model_id} --mode {self.active_mode} --ctx {rep.ctx}{tok_flag}"
         self._current_cmd = cmd
         self.query_one("#cmd-box", Static).update(f"$ {cmd}")
+
+    def on_key(self, event: events.Key) -> None:
+        """Support hotkeys on Russian keyboard layout when not typing in an Input."""
+        if isinstance(self.focused, Input):
+            return
+        ch = (event.character or "").lower()
+        action = self._RU_HOTKEYS.get(ch)
+        if action:
+            event.prevent_default()
+            getattr(self, f"action_{action}")()
 
     def on_resize(self) -> None:
         table = self.query_one("#model-table", DataTable)

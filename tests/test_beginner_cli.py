@@ -145,9 +145,14 @@ class TestHeadlessTUI(unittest.TestCase):
                 # Copy command action
                 await pilot.press("enter")
 
-                # Reset family to 'all' and search for 'qwen3'
+                # Reset family to 'all' and verify Russian layout hotkeys (ь=m, й=q, с=c)
                 while tui.active_family != "all":
                     await pilot.press("f")
+                prev_mode = tui.active_mode
+                await pilot.press("ь")
+                self.assertNotEqual(tui.active_mode, prev_mode)
+
+                # Search for 'qwen3'
                 await pilot.press("/")
                 await pilot.press("q", "w", "e", "n", "3")
                 self.assertGreaterEqual(len(tui._rows), 5)
