@@ -160,9 +160,15 @@ def render_estimate_report(
     if report.fit_limits is not None:
         lim = report.fit_limits
         if lim.max_batch_size == 0 and lim.max_ctx == 0:
+            if report.mode == "full":
+                suggestion = "Try `--mode qlora` or `--opt adamw_8bit` to drastically reduce VRAM."
+            elif report.mode == "lora":
+                suggestion = "Try `--mode qlora` (4-bit base weights) to cut VRAM in half."
+            else:
+                suggestion = "Try a smaller quant (e.g. `--quant q4_k_m`) or a smaller model."
             tip = (
                 f"[bold red]Does not fit:[/bold red] Even at batch=1 and ctx=512, "
-                f"this config exceeds {lim.gpu.name}. Try a smaller quant (e.g. --quant q4_k_m)."
+                f"this config exceeds {lim.gpu.name}. {suggestion}"
             )
             border = "red"
         else:
