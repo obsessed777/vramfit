@@ -144,21 +144,9 @@ class TestHeadlessTUI(unittest.TestCase):
                 await pilot.press("q", "w", "e", "n", "3")
                 self.assertGreaterEqual(len(tui._rows), 5)
                 self.assertTrue(all("qwen" in r.model.family for r in tui._rows))
+
+                # Escape clears search, second escape quits cleanly
                 await pilot.press("escape")
-
-                # Switch to Tab 2 (HF Check) and run an instant catalog lookup
-                await pilot.press("2")
-                self.assertEqual(tui._active_tab, "hf")
-                await pilot.press("q", "w", "e", "n", "3", ":", "8", "b", "enter")
-                await pilot.press("escape")
-
-                # Switch to Tab 3 (GPUs) and switch back to Pick
-                await pilot.press("3")
-                self.assertEqual(tui._active_tab, "gpus")
-                await pilot.press("1")
-                self.assertEqual(tui._active_tab, "pick")
-
-                # Escape quits cleanly
                 await pilot.press("escape")
 
         asyncio.run(_run())

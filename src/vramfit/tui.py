@@ -6,12 +6,10 @@ from rich.text import Text
 from textual.app import App, ComposeResult
 from textual.binding import Binding
 from textual.containers import Horizontal, Vertical
-from textual.widgets import Button, DataTable, Input, Static
+from textual.widgets import DataTable, Input, Static
 
-from vramfit import __version__, estimate
 from vramfit.catalog import OPEN_MODEL_CATALOG, SUPPORTED_FAMILIES
-from vramfit.gpus import GPU_CATALOG, detect_local_gpu, resolve_gpu
-from vramfit.hf_client import ModelConfigError
+from vramfit.gpus import detect_local_gpu, resolve_gpu
 from vramfit.memory import estimate_memory
 from vramfit.models import CatalogModel, EstimateReport, GpuFitResult, GpuSpec
 from vramfit.perf import evaluate_gpu_fit
@@ -42,252 +40,197 @@ class _RowEntry:
     is_sweet_spot: bool
 
 
-def _slim_bar(fraction: float, width: int = 24, color: str = "#89dceb") -> str:
-    """Render a sleek thin horizontal progress bar (works cleanly in all terminals)."""
+def _lerp_color(c1: tuple[int, int, int], c2: tuple[int, int, int], t: float) -> str:
+    t = max(0.0, min(1.0, t))
+    r = round(c1[0] + (c2[0] - c1[0]) * t)
+    g = round(c1[1] + (c2[1] - c1[1]) * t)
+    b = round(c1[2] + (c2[2] - c1[2]) * t)
+    return f"#{r:02x}{g:02x}{b:02x}"
+
+
+def _gradient_bar_text(
+    fraction: float,
+    width: int,
+    stops: list[tuple[int, int, int]],
+    *,
+    empty_color: str = "#2a3044",
+) -> Text:
+    """Build a smooth per-character RGB gradient bar (btop aesthetic)."""
     clamped = max(0.0, min(1.0, fraction))
     filled = round(clamped * width)
-    return f"[{color}]{'━' * filled}[/{color}][#313244]{'━' * (width - filled)}[/#313244]"
+    bar = Text()
+    bar.append("[", style="#565f89")
+    for i in range(width):
+        if i < filled:
+            pos = i / max(1, width - 1)
+            seg_pos = pos * (len(stops) - 1)
+            idx = min(len(stops) - 2, int(seg_pos))
+            local_t = seg_pos - idx
+            color = _lerp_color(stops[idx], stops[idx + 1], local_t)
+            bar.append("█", style=color)
+        else:
+            bar.append("█", style=empty_color)
+    bar.append("]", style="#565f89")
+    return bar
+
+
+def _solid_mini_bar(fraction: float, status: str, width: int = 8) -> Text:
+    """Compact colored VRAM mini-bar inside the Models table."""
+    clamped = max(0.0, min(1.0, fraction))
+    filled = max(1, round(clamped * width)) if fraction > 0 else 0
+    if status == "oom":
+        color = "#f7768e"
+    elif status == "tight":
+        color = "#e0af68"
+    else:
+        color = "#3dd68c"
+
+    bar = Text()
+    bar.append("[", style="#565f89")
+    bar.append("█" * filled, style=color)
+    bar.append("█" * (width - filled), style="#2a3044")
+    bar.append("]", style="#565f89")
+    return bar
 
 
 def _ctx_label(ctx: int) -> str:
     return f"{ctx // 1024}k" if ctx >= 1024 and ctx % 1024 == 0 else str(ctx)
 
 
+# btop-style RGB gradient palettes
+GRAD_VRAM_MAIN = [(61, 214, 140), (185, 216, 95), (235, 180, 75), (242, 118, 92)]
+GRAD_WEIGHTS = [(61, 214, 140), (170, 212, 95), (232, 185, 78)]
+GRAD_KV = [(86, 212, 221), (95, 155, 245)]
+GRAD_ACT = [(61, 214, 175), (86, 212, 221)]
+GRAD_OVERHEAD = [(187, 154, 247), (224, 175, 104)]
+
+
 class VramfitTUI(App[None]):
-    """Posting/Harlequin-inspired Catppuccin Mocha TUI for vramfit."""
+    """btop-inspired dense dashboard TUI with smooth gradient VRAM bars."""
 
     TITLE = "vramfit"
     CSS = """
     Screen {
-        background: #1e1e2e;
-        color: #cdd6f4;
+        background: #0f111a;
+        color: #c0caf5;
     }
 
-    /* Top navigation bar */
-    #header-bar {
+    /* Top GPU Telemetry + Gradient VRAM Bar */
+    #gpu-box {
         dock: top;
         height: 3;
-        background: #181825;
-        border-bottom: solid #313244;
+        background: #0f111a;
+        border: round #3b4261;
+        border-title-color: #56d4dd;
+        border-title-style: bold;
+        border-subtitle-color: #c0caf5;
+        margin: 0 1;
         padding: 0 2;
-        align-vertical: middle;
     }
-    #brand {
-        width: auto;
-        padding: 1 2 0 0;
-        color: #cdd6f4;
-        text-style: bold;
-    }
-    .nav-tab {
-        min-width: 12;
-        height: 3;
-        background: transparent;
-        color: #9399b2;
-        border: none;
-        padding: 0 2;
-        margin: 0 1 0 0;
-    }
-    .nav-tab:hover {
-        color: #cdd6f4;
-        background: #242438;
-    }
-    .nav-tab.-active {
-        color: #cdd6f4;
-        text-style: bold;
-        border-bottom: heavy #b4befe;
-        background: #242438;
-    }
-    #header-spacer {
-        width: 1fr;
-    }
-    #gpu-pill {
-        width: auto;
+    #gpu-vram-line {
         height: 1;
-        margin-top: 1;
-        padding: 0 2;
-        background: #262637;
-        color: #cdd6f4;
-    }
-
-    /* Filter toolbar (Tab 1) */
-    #filter-bar {
-        height: 3;
-        padding: 0 2;
-        margin-top: 1;
-        align-vertical: middle;
-    }
-    #search {
-        width: 30;
-        height: 3;
-        background: #181825;
-        border: solid #45475a;
-        color: #cdd6f4;
-        margin-right: 1;
-    }
-    #search:focus {
-        border: solid #b4befe;
-    }
-    .pill-btn {
-        min-width: 12;
-        height: 3;
-        background: #242438;
-        color: #cdd6f4;
-        border: solid #313244;
-        margin-right: 1;
-        padding: 0 1;
-    }
-    .pill-btn:hover {
-        background: #313244;
-        border: solid #b4befe;
-    }
-
-    /* Main two-column cards (Tab 1) */
-    #pick-body {
-        height: 1fr;
-        padding: 1 2 0 2;
-    }
-    #list-card {
-        width: 58%;
-        height: 1fr;
-        background: #181825;
-        border: round #313244;
-        padding: 0 1;
-        margin-right: 2;
-    }
-    #list-card:focus-within {
-        border: round #585b70;
-    }
-    #inspector-card {
-        width: 42%;
-        height: 1fr;
-        background: #181825;
-        border: round #313244;
-        padding: 1 2;
-    }
-    #inspector-content {
-        height: 1fr;
-    }
-    #copy-box {
-        height: 3;
-        background: #1e1e2e;
-        border: solid #313244;
-        padding: 0 1;
-        align-vertical: middle;
-        margin-top: 1;
-    }
-    #copy-cmd-text {
         width: 1fr;
-        padding-top: 1;
-        color: #a6e3a1;
-    }
-    #copy-btn {
-        width: 10;
-        min-width: 8;
-        height: 1;
-        background: #313244;
-        color: #cdd6f4;
-        border: none;
-        margin-top: 1;
-    }
-    #copy-btn:hover {
-        background: #b4befe;
-        color: #11111b;
     }
 
-    /* HF Check view (Tab 2) */
-    #hf-view {
+    /* Main Split Area */
+    #main-split {
         height: 1fr;
-        padding: 1 2;
+        margin: 0 1;
     }
-    #hf-input-row {
-        height: 3;
-        margin-bottom: 1;
-    }
-    #hf-input {
-        width: 1fr;
-        background: #181825;
-        border: solid #45475a;
-        color: #cdd6f4;
+
+    /* Left Panel: Models Table */
+    #models-box {
+        width: 60%;
+        height: 1fr;
+        background: #0f111a;
+        border: round #3b4261;
+        border-title-color: #56d4dd;
+        border-title-style: bold;
+        padding: 0 1;
         margin-right: 1;
     }
-    #hf-input:focus {
-        border: solid #b4befe;
+    #models-box:focus-within {
+        border: round #56d4dd;
     }
-    #hf-run-btn {
-        width: 14;
-        background: #b4befe;
-        color: #11111b;
-        border: none;
-        text-style: bold;
+    #search-input {
+        height: 3;
+        background: #161925;
+        border: solid #56d4dd;
+        color: #c0caf5;
+        margin-bottom: 0;
     }
-    #hf-result-card {
-        height: 1fr;
-        background: #181825;
-        border: round #313244;
-        padding: 1 2;
+    .hidden {
+        display: none;
     }
 
-    /* GPUs view (Tab 3) */
-    #gpus-view {
-        height: 1fr;
-        padding: 1 2;
-    }
-    #gpus-card {
-        height: 1fr;
-        background: #181825;
-        border: round #313244;
-        padding: 0 1;
-    }
-
-    /* Tables */
     DataTable {
         height: 1fr;
-        background: #181825;
+        background: #0f111a;
     }
     DataTable > .datatable--header {
-        background: #181825;
-        color: #9399b2;
+        background: #0f111a;
+        color: #a9b1d6;
         text-style: bold;
     }
     DataTable > .datatable--cursor {
-        background: #313244;
-        color: #cdd6f4;
+        background: #16362b;
+        color: #ffffff;
         text-style: bold;
     }
-    DataTable > .datatable--even-row {
-        background: #181825;
+
+    /* Right Column: Stacked VRAM Breakdown + Limits & Run */
+    #right-col {
+        width: 40%;
+        height: 1fr;
     }
-    DataTable > .datatable--odd-row {
-        background: #1b1b2b;
+    #breakdown-box {
+        height: 1fr;
+        background: #0f111a;
+        border: round #3b4261;
+        border-title-color: #bb9af7;
+        border-title-style: bold;
+        padding: 0 2;
+        margin-bottom: 0;
+    }
+    #limits-box {
+        height: 7;
+        background: #0f111a;
+        border: round #3b4261;
+        border-title-color: #3dd68c;
+        border-title-style: bold;
+        padding: 0 2;
+    }
+    #limits-info {
+        height: 2;
+        margin-top: 0;
+    }
+    #cmd-box {
+        height: 3;
+        background: #132a22;
+        color: #3dd68c;
+        padding: 1 2;
+        text-style: bold;
     }
 
-    /* Bottom keycap bar */
-    #bottom-bar {
+    /* Bottom Keybind Strip */
+    #keybar {
         dock: bottom;
         height: 1;
-        background: #181825;
-        border-top: solid #313244;
+        background: #0f111a;
+        color: #a9b1d6;
         padding: 0 2;
-        color: #9399b2;
-    }
-
-    .hidden {
-        display: none;
     }
     """
 
     BINDINGS = [
-        Binding("/", "focus_search", "Search", show=False),
-        Binding("1", "tab_pick", "Pick", show=False),
-        Binding("2", "tab_hf", "HF Check", show=False),
-        Binding("3", "tab_gpus", "GPUs", show=False),
+        Binding("/", "toggle_search", "Search", show=False),
         Binding("m", "cycle_mode", "Mode", show=False),
         Binding("q", "cycle_quant", "Quant", show=False),
         Binding("c", "cycle_ctx", "Ctx", show=False),
         Binding("f", "cycle_family", "Family", show=False),
         Binding("g", "cycle_gpu", "GPU", show=False),
-        Binding("enter", "primary_action", "Copy/Select", show=False),
-        Binding("escape", "blur_or_quit", "Back/Quit", show=False),
+        Binding("enter", "copy_command", "Copy", show=False),
+        Binding("escape", "close_search_or_quit", "Quit", show=False),
     ]
 
     def __init__(self, initial_gpu: GpuSpec | None = None, auto_detected: bool = False) -> None:
@@ -306,7 +249,6 @@ class VramfitTUI(App[None]):
         self._quant_idx = 0
         self._ctx_idx = 1  # 8192
         self._family_idx = 0
-        self._active_tab = "pick"
         self._search_query = ""
         self._rows: list[_RowEntry] = []
         self._current_cmd = ""
@@ -332,115 +274,45 @@ class VramfitTUI(App[None]):
         return FAMILIES[self._family_idx]
 
     def compose(self) -> ComposeResult:
-        # Top Navigation Bar
-        with Horizontal(id="header-bar"):
-            yield Static(f"vramfit [dim]v{__version__}[/dim]", id="brand")
-            yield Button("Pick Models", id="tab-pick", classes="nav-tab -active")
-            yield Button("HF Check", id="tab-hf", classes="nav-tab")
-            yield Button("GPUs", id="tab-gpus", classes="nav-tab")
-            yield Static("", id="header-spacer")
-            yield Static("", id="gpu-pill")
+        with Vertical(id="gpu-box"):
+            yield Static("", id="gpu-vram-line")
 
-        # Tab 1: Pick Models
-        with Vertical(id="pick-view"):
-            with Horizontal(id="filter-bar"):
-                yield Input(placeholder="Search models (qwen, 8b, coding)...", id="search")
-                yield Button("", id="btn-family", classes="pill-btn")
-                yield Button("", id="btn-mode", classes="pill-btn")
-                yield Button("", id="btn-quant", classes="pill-btn")
-                yield Button("", id="btn-ctx", classes="pill-btn")
-            with Horizontal(id="pick-body"):
-                with Vertical(id="list-card"):
-                    yield DataTable(id="model-table", cursor_type="row", zebra_stripes=True)
-                with Vertical(id="inspector-card"):
-                    yield Static("", id="inspector-content")
-                    with Horizontal(id="copy-box"):
-                        yield Static("", id="copy-cmd-text")
-                        yield Button("Copy", id="copy-btn")
-
-        # Tab 2: HF Check
-        with Vertical(id="hf-view", classes="hidden"):
-            with Horizontal(id="hf-input-row"):
+        with Horizontal(id="main-split"):
+            with Vertical(id="models-box"):
                 yield Input(
-                    placeholder="Enter any HF repo or URL (e.g. Qwen/Qwen3-8B or https://huggingface.co/...)",
-                    id="hf-input",
+                    placeholder="Filter models (qwen, 8b, coding) — Enter to apply, Esc to clear",
+                    id="search-input",
+                    classes="hidden",
                 )
-                yield Button("Estimate", id="hf-run-btn")
-            with Vertical(id="hf-result-card"):
-                yield Static(
-                    "[#9399b2]Enter any Hugging Face model ID, URL, or short name (like [bold]qwen3:8b[/bold]) "
-                    "and press [bold]Enter[/bold] to inspect its VRAM and limits on your active GPU.[/]",
-                    id="hf-result",
-                )
+                yield DataTable(id="model-table", cursor_type="row", zebra_stripes=False)
 
-        # Tab 3: GPUs
-        with Vertical(id="gpus-view", classes="hidden"):
-            with Vertical(id="gpus-card"):
-                yield DataTable(id="gpu-table", cursor_type="row", zebra_stripes=True)
+            with Vertical(id="right-col"):
+                with Vertical(id="breakdown-box"):
+                    yield Static("", id="breakdown-content")
+                with Vertical(id="limits-box"):
+                    yield Static("", id="limits-info")
+                    yield Static("", id="cmd-box")
 
-        # Bottom shortcut keycap bar
         yield Static(
-            "[#b4befe]\\[/][/] Search  "
-            "[#b4befe]\\[m][/] Mode  "
-            "[#b4befe]\\[q][/] Quant  "
-            "[#b4befe]\\[c][/] Ctx  "
-            "[#b4befe]\\[f][/] Family  "
-            "[#b4befe]\\[g][/] GPU  "
-            "[#b4befe]\\[1-3][/] Tabs  "
-            "[#b4befe]\\[Enter][/] Copy  "
-            "[#b4befe]\\[Esc][/] Quit",
-            id="bottom-bar",
+            "[bold #56d4dd]\\[m][/] Mode  "
+            "[bold #56d4dd]\\[q][/] Quant  "
+            "[bold #56d4dd]\\[c][/] Ctx  "
+            "[bold #56d4dd]\\[f][/] Family  "
+            "[bold #56d4dd]\\[g][/] GPU  "
+            "[bold #56d4dd]\\[/][/] Search  "
+            "[bold #56d4dd]\\[Enter][/] Copy  "
+            "[bold #56d4dd]\\[Esc][/] Quit",
+            id="keybar",
         )
 
     def on_mount(self) -> None:
-        list_card = self.query_one("#list-card", Vertical)
-        list_card.border_title = "Model List"
-        inspector_card = self.query_one("#inspector-card", Vertical)
-        inspector_card.border_title = "Inspector"
-        gpus_card = self.query_one("#gpus-card", Vertical)
-        gpus_card.border_title = f"Built-in GPUs ({len(GPU_CATALOG)}) — press Enter to select"
+        self.query_one("#breakdown-box", Vertical).border_title = "VRAM Breakdown"
+        self.query_one("#limits-box", Vertical).border_title = "Limits & Run"
 
-        model_table = self.query_one("#model-table", DataTable)
-        model_table.add_columns("Model", "Status", "Quant", "VRAM", "Speed")
-
-        gpu_table = self.query_one("#gpu-table", DataTable)
-        gpu_table.add_columns("Key", "GPU Name", "VRAM", "Bandwidth", "FP16 TFLOPS", "Category")
-        for g in GPU_CATALOG:
-            vram_txt = (
-                f"{g.vram_gb:g}G ({g.usable_vram_gb:g}G)"
-                if g.usable_vram_gb != g.vram_gb
-                else f"{g.vram_gb:g} GB"
-            )
-            gpu_table.add_row(
-                Text(g.key, style="#89dceb"),
-                g.name,
-                vram_txt,
-                f"{g.bandwidth_gb_s:g} GB/s",
-                f"{g.fp16_tflops:g}",
-                Text(g.category, style="#9399b2"),
-            )
-
+        table = self.query_one("#model-table", DataTable)
+        table.add_columns("MODEL", "QUANT", "VRAM", "SPEED", "STATUS")
         self._refresh_all()
-        model_table.focus()
-
-    def _switch_tab(self, tab: str) -> None:
-        self._active_tab = tab
-        for name in ("pick", "hf", "gpus"):
-            view = self.query_one(f"#{name}-view")
-            btn = self.query_one(f"#tab-{name}", Button)
-            if name == tab:
-                view.remove_class("hidden")
-                btn.add_class("-active")
-            else:
-                view.add_class("hidden")
-                btn.remove_class("-active")
-
-        if tab == "pick":
-            self.query_one("#model-table", DataTable).focus()
-        elif tab == "hf":
-            self.query_one("#hf-input", Input).focus()
-        elif tab == "gpus":
-            self.query_one("#gpu-table", DataTable).focus()
+        table.focus()
 
     def _pick_auto_quant(self, model: CatalogModel) -> str:
         if self.active_mode == "qlora":
@@ -461,17 +333,17 @@ class VramfitTUI(App[None]):
     def _refresh_all(self) -> None:
         gpu = self.active_gpu
         auto_str = " • auto" if self._auto_detected_key == gpu.key else ""
-        self.query_one("#gpu-pill", Static).update(
-            f"[#a6e3a1]●[/] [bold]{gpu.name}[/bold][#9399b2]{auto_str}[/]"
+        gpu_box = self.query_one("#gpu-box", Vertical)
+        gpu_box.border_title = (
+            f"GPU: {gpu.name} • {gpu.bandwidth_gb_s:g} GB/s • {gpu.fp16_tflops:g} TFLOPS{auto_str}"
+        )
+        fam_str = f" | Fam: {self.active_family}" if self.active_family != "all" else ""
+        gpu_box.border_subtitle = (
+            f"Mode: {self.active_mode.upper()} | Quant: {self.active_quant.upper()} | "
+            f"Ctx: {_ctx_label(self.active_ctx)}{fam_str}"
         )
 
-        fam_title = "All" if self.active_family == "all" else self.active_family.capitalize()
-        self.query_one("#btn-family", Button).label = f"Family: {fam_title}"
-        self.query_one("#btn-mode", Button).label = f"Mode: {self.active_mode.capitalize()}"
-        self.query_one("#btn-quant", Button).label = f"Quant: {self.active_quant}"
-        self.query_one("#btn-ctx", Button).label = f"Ctx: {_ctx_label(self.active_ctx)}"
-
-        # Determine sweet spot model in inference mode
+        # Sweet spot calculation in inference mode
         sweet_id: str | None = None
         if self.active_mode == "inference":
             fam_arg = None if self.active_family == "all" else self.active_family
@@ -502,6 +374,7 @@ class VramfitTUI(App[None]):
                 )
             )
 
+        # Sort: Sweet Spot first, then Fits/Tight by quality desc, then OOM by VRAM asc
         def _sort_key(e: _RowEntry) -> tuple:
             if e.is_sweet_spot:
                 return (0, -e.model.quality_score)
@@ -512,215 +385,162 @@ class VramfitTUI(App[None]):
         entries.sort(key=_sort_key)
         self._rows = entries
 
+        models_box = self.query_one("#models-box", Vertical)
+        title = f"Models ({len(entries)})"
+        if q_text:
+            title += f" — filter: {q_text}"
+        models_box.border_title = title
+
         table = self.query_one("#model-table", DataTable)
         table.clear()
         for entry in entries:
             m = entry.model
             rep = entry.report
             fit = entry.fit
-            vram_txt = f"{rep.total_gb:.1f} GB"
+            pct = fit.utilization * 100.0
+
+            vram_cell = _solid_mini_bar(fit.utilization, fit.status, width=7)
+            vram_cell.append(f" {pct:3.0f}%", style="#f7768e" if fit.status == "oom" else "#c0caf5")
+
             speed_txt = "—" if fit.status == "oom" else f"~{fit.est_tok_s:.0f} t/s"
-
             if entry.is_sweet_spot:
-                badge = Text(" Sweet Spot ", style="bold #11111b on #a6e3a1")
+                status_cell = Text("★ Sweet Spot", style="bold #3dd68c")
             elif fit.status == "fits":
-                badge = Text(" Fits ", style="bold #11111b on #94e2d5")
+                status_cell = Text("Fits", style="#3dd68c")
             elif fit.status == "tight":
-                badge = Text(" Tight ", style="bold #11111b on #f9e2af")
+                status_cell = Text("Tight", style="#e0af68")
             else:
-                badge = Text(" No Fit ", style="bold #11111b on #f38ba8")
+                status_cell = Text("OOM", style="#f7768e")
 
-            name_style = "#6c7086" if fit.status == "oom" else "#cdd6f4"
+            name_style = "#6c7086" if fit.status == "oom" else "#c0caf5"
             table.add_row(
                 Text(m.display_name, style=name_style),
-                badge,
-                Text(rep.quant, style="#b4befe" if fit.status != "oom" else "#6c7086"),
-                Text(vram_txt, style="#f38ba8" if fit.status == "oom" else name_style),
-                Text(speed_txt, style="#a6e3a1" if fit.status != "oom" else "#6c7086"),
+                Text(rep.quant.upper(), style="#a9b1d6" if fit.status != "oom" else "#565f89"),
+                vram_cell,
+                Text(speed_txt, style="#c0caf5" if fit.status != "oom" else "#565f89"),
+                status_cell,
             )
 
         if self._rows:
             table.move_cursor(row=0)
-            self._update_inspector(0)
+            self._update_selected(0)
         else:
-            self.query_one("#inspector-content", Static).update(
-                "[#9399b2]No models match the current filter.[/]"
-            )
-            self._current_cmd = ""
-            self.query_one("#copy-cmd-text", Static).update("")
+            self._update_empty()
 
-    def _render_report_block(self, rep: EstimateReport, gpu: GpuSpec) -> str:
-        spec = rep.spec
-        mem = rep.memory
-        fit = evaluate_gpu_fit(rep, gpu)
-        total = mem.total_gb
+    def _update_empty(self) -> None:
+        gpu = self.active_gpu
+        line = Text("VRAM  ", style="#9aa5ce")
+        line.append_text(_gradient_bar_text(0.0, 40, GRAD_VRAM_MAIN))
+        line.append(f"  0% (0.0 / {gpu.usable_vram_gb:g} GB)", style="#a9b1d6")
+        self.query_one("#gpu-vram-line", Static).update(line)
+        self.query_one("#breakdown-content", Static).update("[dim]No models match filter.[/dim]")
+        self.query_one("#limits-info", Static).update("")
+        self.query_one("#cmd-box", Static).update("")
+        self._current_cmd = ""
 
-        params = f"{spec.total_params_b:.2f}B"
-        if spec.is_moe:
-            params += f" ({spec.active_params_b:.2f}B active)"
-
-        lines = [
-            f"[bold #cdd6f4]{spec.model_id}[/bold #cdd6f4]",
-            f"[#9399b2]{params} • {spec.attention_type} • {spec.num_layers} layers • {rep.quant} • {_ctx_label(rep.ctx)} ctx[/]",
-            "",
-            "[bold #9399b2]VRAM BREAKDOWN[/]",
-        ]
-
-        parts: list[tuple[str, float, str]] = [
-            (f"Weights ({rep.quant})", mem.weights_gb, "#89dceb"),
-        ]
-        if mem.kv_cache_gb > 0:
-            parts.append(("KV Cache", mem.kv_cache_gb, "#89b4fa"))
-        if mem.lora_adapters_gb + mem.gradients_gb + mem.optimizer_gb > 0:
-            train_extra = mem.lora_adapters_gb + mem.gradients_gb + mem.optimizer_gb
-            parts.append(("LoRA + Opt", train_extra, "#cba6f7"))
-        parts.append(("Activations", mem.activations_gb, "#f9e2af"))
-        parts.append(("Overhead", mem.overhead_gb, "#6c7086"))
-
-        for label, val, color in parts:
-            share = val / total if total > 0 else 0.0
-            lines.append(f"[#cdd6f4]{label:<16}[/] [bold]{val:5.2f} GB[/bold]")
-            lines.append(_slim_bar(share, width=28, color=color))
-
-        pct = fit.utilization * 100.0
-        total_color = "#f38ba8" if fit.status == "oom" else "#a6e3a1"
-        lines.extend(
-            [
-                "",
-                f"[bold {total_color}]Total: {total:.2f} / {gpu.usable_vram_gb:g} GB ({pct:.0f}%)[/bold {total_color}]",
-            ]
-        )
-
-        if fit.status != "oom":
-            limits = solve_fit_limits(rep, gpu)
-            lines.append(
-                f"[#9399b2]Max ctx: [bold #cdd6f4]{limits.max_ctx:,}[/]  │  "
-                f"Max batch: [bold #cdd6f4]{limits.max_batch_size}[/]  │  "
-                f"Speed: [bold #a6e3a1]~{fit.est_tok_s:.0f} t/s[/][/]"
-            )
-        else:
-            lines.append("[bold #f38ba8]Exceeds GPU VRAM — try 4-bit quant or a smaller model.[/]")
-        return "\n".join(lines)
-
-    def _update_inspector(self, row_index: int) -> None:
+    def _update_selected(self, row_index: int) -> None:
         if row_index < 0 or row_index >= len(self._rows):
             return
         entry = self._rows[row_index]
         m = entry.model
         rep = entry.report
+        mem = rep.memory
+        fit = entry.fit
         gpu = self.active_gpu
+        total = mem.total_gb
 
-        self.query_one("#inspector-content", Static).update(
-            self._render_report_block(rep, gpu)
+        # 1. Update top full-width gradient VRAM bar
+        bar_width = max(24, min(68, (self.size.width or 100) - 36))
+        top_line = Text("VRAM  ", style="#9aa5ce")
+        top_line.append_text(_gradient_bar_text(fit.utilization, bar_width, GRAD_VRAM_MAIN))
+        pct = fit.utilization * 100.0
+        pct_style = "bold #f7768e" if fit.status == "oom" else "bold #c0caf5"
+        top_line.append(f"  {pct:.0f}% ({total:.1f} / {gpu.usable_vram_gb:g} GB)", style=pct_style)
+        self.query_one("#gpu-vram-line", Static).update(top_line)
+
+        # 2. Update right-top VRAM Breakdown panel
+        bd = Text()
+        rows: list[tuple[str, float, list[tuple[int, int, int]]]] = [
+            ("Weights", mem.weights_gb, GRAD_WEIGHTS),
+        ]
+        if mem.kv_cache_gb > 0:
+            rows.append(("KV-Cache", mem.kv_cache_gb, GRAD_KV))
+        if mem.lora_adapters_gb + mem.gradients_gb + mem.optimizer_gb > 0:
+            rows.append(
+                ("LoRA+Opt", mem.lora_adapters_gb + mem.gradients_gb + mem.optimizer_gb, GRAD_KV)
+            )
+        rows.append(("Activations", mem.activations_gb, GRAD_ACT))
+        rows.append(("Overhead", mem.overhead_gb, GRAD_OVERHEAD))
+
+        for label, val, grad in rows:
+            share = val / total if total > 0 else 0.0
+            bd.append(f"{label:<12} ", style="#c0caf5")
+            bd.append_text(_gradient_bar_text(share, 14, grad))
+            bd.append(f"  {val:4.1f}G\n", style="bold #c0caf5")
+
+        bd.append("─" * 34 + "\n", style="#3b4261")
+        tot_color = "#f7768e" if fit.status == "oom" else "#c0caf5"
+        bd.append(f"Total Allocated: {total:.1f} GB / {gpu.usable_vram_gb:g} GB\n", style=f"bold {tot_color}")
+        bd.append(
+            f"{m.spec.total_params_b:.2f}B • {m.spec.attention_type} • {m.spec.num_layers} layers",
+            style="#7982a9",
         )
+        self.query_one("#breakdown-content", Static).update(bd)
+
+        # 3. Update right-bottom Limits & Run panel
+        if fit.status != "oom":
+            limits = solve_fit_limits(rep, gpu)
+            lim_text = (
+                f"Max batch: [bold #ffffff]{limits.max_batch_size}[/]  |  "
+                f"Max ctx: [bold #ffffff]{limits.max_ctx:,}[/]\n"
+                f"[#7982a9]Run command (Enter to copy):[/]"
+            )
+        else:
+            lim_text = (
+                "[bold #f7768e]Exceeds GPU VRAM[/] — try 4-bit or smaller model\n"
+                "[#7982a9]Command (Enter to copy):[/]"
+            )
+        self.query_one("#limits-info", Static).update(lim_text)
+
         cmd = (
             f"ollama run {m.ollama_tag}"
             if (self.active_mode == "inference" and m.ollama_tag)
             else f"vramfit check {m.spec.model_id} --mode {self.active_mode} --ctx {rep.ctx}"
         )
         self._current_cmd = cmd
-        self.query_one("#copy-cmd-text", Static).update(f"$ {cmd}")
+        self.query_one("#cmd-box", Static).update(f"$ {cmd}")
 
-    def _run_hf_check(self) -> None:
-        query = self.query_one("#hf-input", Input).value.strip()
-        out = self.query_one("#hf-result", Static)
-        if not query:
-            return
-        quant_arg = None if self.active_quant == "auto" else self.active_quant
-        try:
-            rep = estimate(
-                query,
-                mode=self.active_mode,
-                quant=quant_arg,
-                ctx=self.active_ctx,
-                gpu=self.active_gpu,
-            )
-        except (ModelConfigError, ValueError) as exc:
-            out.update(f"[bold #f38ba8]Error:[/] {exc}")
-            return
-        out.update(self._render_report_block(rep, self.active_gpu))
+    def on_resize(self) -> None:
+        table = self.query_one("#model-table", DataTable)
+        if self._rows and 0 <= table.cursor_row < len(self._rows):
+            self._update_selected(table.cursor_row)
 
     def on_data_table_row_highlighted(self, event: DataTable.RowHighlighted) -> None:
-        if event.data_table.id == "model-table":
-            self._update_inspector(event.cursor_row)
-
-    def on_data_table_row_selected(self, event: DataTable.RowSelected) -> None:
-        if event.data_table.id == "gpu-table":
-            idx = event.cursor_row
-            if 0 <= idx < len(GPU_CATALOG):
-                picked_gpu = GPU_CATALOG[idx]
-                existing = next((i for i, g in enumerate(self._gpu_list) if g.key == picked_gpu.key), None)
-                if existing is not None:
-                    self._gpu_idx = existing
-                else:
-                    self._gpu_list.insert(0, picked_gpu)
-                    self._gpu_idx = 0
-                self._refresh_all()
-                self.notify(f"Switched GPU to {picked_gpu.name}", timeout=2)
-                self._switch_tab("pick")
-
-    def on_button_pressed(self, event: Button.Pressed) -> None:
-        bid = event.button.id
-        if bid == "tab-pick":
-            self._switch_tab("pick")
-        elif bid == "tab-hf":
-            self._switch_tab("hf")
-        elif bid == "tab-gpus":
-            self._switch_tab("gpus")
-        elif bid == "btn-family":
-            self.action_cycle_family()
-        elif bid == "btn-mode":
-            self.action_cycle_mode()
-        elif bid == "btn-quant":
-            self.action_cycle_quant()
-        elif bid == "btn-ctx":
-            self.action_cycle_ctx()
-        elif bid == "copy-btn":
-            self._copy_current_command()
-        elif bid == "hf-run-btn":
-            self._run_hf_check()
+        self._update_selected(event.cursor_row)
 
     def on_input_changed(self, event: Input.Changed) -> None:
-        if event.input.id == "search":
+        if event.input.id == "search-input":
             self._search_query = event.value
             self._refresh_all()
 
     def on_input_submitted(self, event: Input.Submitted) -> None:
-        if event.input.id == "search":
+        if event.input.id == "search-input":
+            event.input.add_class("hidden")
             self.query_one("#model-table", DataTable).focus()
-        elif event.input.id == "hf-input":
-            self._run_hf_check()
 
-    def _copy_current_command(self) -> None:
-        if not self._current_cmd:
-            return
-        try:
-            self.copy_to_clipboard(self._current_cmd)
-            self.notify(f"Copied: {self._current_cmd}", title="Copied", timeout=3)
-        except Exception:
-            self.notify(self._current_cmd, title="Run Command", timeout=4)
+    def action_toggle_search(self) -> None:
+        search = self.query_one("#search-input", Input)
+        search.remove_class("hidden")
+        search.focus()
 
-    def action_tab_pick(self) -> None:
-        self._switch_tab("pick")
-
-    def action_tab_hf(self) -> None:
-        self._switch_tab("hf")
-
-    def action_tab_gpus(self) -> None:
-        self._switch_tab("gpus")
-
-    def action_focus_search(self) -> None:
-        if self._active_tab != "pick":
-            self._switch_tab("pick")
-        self.query_one("#search", Input).focus()
-
-    def action_blur_or_quit(self) -> None:
-        focused = self.focused
-        if isinstance(focused, Input):
-            if self._active_tab == "pick":
-                self.query_one("#model-table", DataTable).focus()
-            else:
-                self._switch_tab("pick")
+    def action_close_search_or_quit(self) -> None:
+        search = self.query_one("#search-input", Input)
+        if not search.has_class("hidden") or self._search_query:
+            self._search_query = ""
+            search.value = ""
+            search.add_class("hidden")
+            self._refresh_all()
+            self.query_one("#model-table", DataTable).focus()
         else:
             self.exit()
 
@@ -744,15 +564,18 @@ class VramfitTUI(App[None]):
         self._gpu_idx = (self._gpu_idx + 1) % len(self._gpu_list)
         self._refresh_all()
 
-    def action_primary_action(self) -> None:
-        if self._active_tab == "pick":
-            self._copy_current_command()
-        elif self._active_tab == "hf":
-            self._run_hf_check()
+    def action_copy_command(self) -> None:
+        if not self._current_cmd:
+            return
+        try:
+            self.copy_to_clipboard(self._current_cmd)
+            self.notify(f"Copied: {self._current_cmd}", title="Copied", timeout=3)
+        except Exception:
+            self.notify(self._current_cmd, title="Run Command", timeout=4)
 
 
 def run_tui(gpu: GpuSpec | None = None, *, auto_detected: bool = False) -> None:
-    """Launch the interactive vramfit Textual TUI."""
+    """Launch the interactive btop-style vramfit TUI."""
     if gpu is None:
         detected = detect_local_gpu()
         if detected is not None:
