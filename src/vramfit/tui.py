@@ -13,8 +13,9 @@ from textual.containers import Horizontal, Vertical
 from textual.screen import ModalScreen
 from textual.widgets import DataTable, Input, Static
 
-from vramfit.catalog import OPEN_MODEL_CATALOG, SUPPORTED_FAMILIES
+from vramfit.catalog import OPEN_MODEL_CATALOG, SUPPORTED_FAMILIES, find_catalog_model
 from vramfit.gpus import GPU_CATALOG, detect_local_gpu, resolve_gpu
+from vramfit.hf_client import ModelConfigError, load_model_spec, normalize_hf_model_id
 from vramfit.memory import estimate_memory
 from vramfit.models import CatalogModel, EstimateReport, GpuFitResult, GpuSpec
 from vramfit.perf import evaluate_gpu_fit
@@ -279,6 +280,96 @@ class GpuPickerModal(ModalScreen[GpuSpec | None]):
         self.dismiss(None)
 
 
+class HfUrlModal(ModalScreen[CatalogModel | None]):
+    """btop-styled modal to load ANY Hugging Face repo ID or URL into the dashboard."""
+
+    CSS = """
+    HfUrlModal {
+        align: center middle;
+        background: rgba(10, 12, 20, 0.78);
+    }
+    #hf-modal-box {
+        width: 78%;
+        max-width: 88;
+        height: 10;
+        background: #0f111a;
+        border: round #56d4dd;
+        border-title-color: #56d4dd;
+        border-title-style: bold;
+        padding: 1 2;
+    }
+    #hf-url-input {
+        height: 3;
+        background: #161925;
+        border: solid #56d4dd;
+        color: #c0caf5;
+    }
+    #hf-modal-status {
+        height: 2;
+        margin-top: 1;
+        color: #7982a9;
+    }
+    """
+
+    BINDINGS = [
+        Binding("escape", "cancel", "Cancel", show=False),
+    ]
+
+    def compose(self) -> ComposeResult:
+        with Vertical(id="hf-modal-box"):
+            yield Input(
+                placeholder="Paste HF URL or repo (e.g. https://huggingface.co/HuggingFaceTB/SmolLM2-1.7B-Instruct)",
+                id="hf-url-input",
+            )
+            yield Static(
+                "[bold #56d4dd]\\[Enter][/] Fetch config.json (~2 KB) and add to dashboard   "
+                "[bold #56d4dd]\\[Esc][/] Cancel",
+                id="hf-modal-status",
+            )
+
+    def on_mount(self) -> None:
+        self.query_one("#hf-modal-box", Vertical).border_title = "Add Model from Hugging Face URL"
+        self.query_one("#hf-url-input", Input).focus()
+
+    def on_input_submitted(self, event: Input.Submitted) -> None:
+        if event.input.id != "hf-url-input":
+            return
+        raw = event.value.strip()
+        if not raw:
+            self.dismiss(None)
+            return
+
+        status = self.query_one("#hf-modal-status", Static)
+        normalized = normalize_hf_model_id(raw)
+        existing = find_catalog_model(normalized)
+        if existing is not None:
+            self.dismiss(existing)
+            return
+
+        status.update(f"[#56d4dd]Fetching config.json for {normalized}...[/]")
+        try:
+            spec = load_model_spec(normalized)
+        except ModelConfigError as exc:
+            status.update(f"[bold #f7768e]Error:[/] {exc}")
+            return
+
+        short_name = spec.model_id.split("/")[-1]
+        if len(short_name) > 24:
+            short_name = short_name[:22] + "…"
+        custom = CatalogModel(
+            spec=spec,
+            family="hf",
+            display_name=short_name,
+            quality_score=99.0,  # Keep user-added HF model pinned near the top
+            tasks=("general", "chat", "coding", "reasoning"),
+            ollama_tag="",
+        )
+        self.dismiss(custom)
+
+    def action_cancel(self) -> None:
+        self.dismiss(None)
+
+
 # btop-style RGB gradient palettes
 GRAD_VRAM_MAIN = [(61, 214, 140), (185, 216, 95), (235, 180, 75), (242, 118, 92)]
 GRAD_WEIGHTS = [(61, 214, 140), (170, 212, 95), (232, 185, 78)]
@@ -406,6 +497,7 @@ class VramfitTUI(App[None]):
 
     BINDINGS = [
         Binding("/", "toggle_search", "Search", show=False),
+        Binding("h", "open_hf_modal", "HF URL", show=False),
         Binding("m", "cycle_mode", "Mode", show=False),
         Binding("q", "cycle_quant", "Quant", show=False),
         Binding("c", "cycle_ctx", "Ctx", show=False),
@@ -424,6 +516,7 @@ class VramfitTUI(App[None]):
         "е": "cycle_tokens",    # t
         "а": "cycle_family",    # f
         "п": "open_gpu_picker", # g
+        "р": "open_hf_modal",   # h
         ".": "toggle_search",   # / (Windows RU layout key next to Right Shift)
     }
 
@@ -437,6 +530,7 @@ class VramfitTUI(App[None]):
         self._tokens_idx = 1  # 10M tokens
         self._family_idx = 0
         self._search_query = ""
+        self._custom_models: list[CatalogModel] = []
         self._rows: list[_RowEntry] = []
         self._current_cmd = ""
 
@@ -489,8 +583,8 @@ class VramfitTUI(App[None]):
             "[bold #56d4dd]\\[q][/] Quant  "
             "[bold #56d4dd]\\[c][/] Ctx  "
             "[bold #56d4dd]\\[t][/] Tokens  "
-            "[bold #56d4dd]\\[f][/] Family  "
             "[bold #56d4dd]\\[g][/] GPUs  "
+            "[bold #56d4dd]\\[h][/] HF URL  "
             "[bold #56d4dd]\\[/][/] Search  "
             "[bold #56d4dd]\\[Enter][/] Copy  "
             "[bold #56d4dd]\\[Esc][/] Quit",
@@ -550,8 +644,9 @@ class VramfitTUI(App[None]):
 
         q_text = self._search_query.strip().lower()
         entries: list[_RowEntry] = []
-        for m in OPEN_MODEL_CATALOG:
-            if self.active_family != "all" and m.family != self.active_family:
+        all_models = [*self._custom_models, *OPEN_MODEL_CATALOG]
+        for m in all_models:
+            if self.active_family != "all" and m.family not in (self.active_family, "hf"):
                 continue
             if q_text:
                 haystack = f"{m.display_name} {m.spec.model_id} {m.family} {' '.join(m.tasks)}".lower()
@@ -572,8 +667,10 @@ class VramfitTUI(App[None]):
                 )
             )
 
-        # Sort: Sweet Spot first, then Fits/Tight by quality desc, then OOM by VRAM asc
+        # Sort: User-added HF models first, then Sweet Spot, then Fits/Tight by quality desc, then OOM
         def _sort_key(e: _RowEntry) -> tuple:
+            if e.model.family == "hf":
+                return (-1, 0.0)
             if e.is_sweet_spot:
                 return (0, -e.model.quality_score)
             if e.fit.status in ("fits", "tight"):
@@ -801,6 +898,28 @@ class VramfitTUI(App[None]):
                 self.notify(f"GPU switched to {selected.name}", timeout=2)
 
         self.push_screen(GpuPickerModal(self.active_gpu), _on_picked)
+
+    def action_open_hf_modal(self) -> None:
+        def _on_loaded(model: CatalogModel | None) -> None:
+            if model is None:
+                return
+            if model.family == "hf" and all(
+                m.spec.model_id != model.spec.model_id for m in self._custom_models
+            ):
+                self._custom_models.insert(0, model)
+            self._search_query = ""
+            self._family_idx = 0
+            self._refresh_all()
+            # Focus the newly loaded model row
+            table = self.query_one("#model-table", DataTable)
+            for idx, entry in enumerate(self._rows):
+                if entry.model.spec.model_id == model.spec.model_id:
+                    table.move_cursor(row=idx)
+                    self._update_selected(idx)
+                    break
+            self.notify(f"Loaded {model.spec.model_id}", title="Hugging Face", timeout=3)
+
+        self.push_screen(HfUrlModal(), _on_loaded)
 
     def action_copy_command(self) -> None:
         if not self._current_cmd:

@@ -145,6 +145,12 @@ class TestHeadlessTUI(unittest.TestCase):
                 # Copy command action
                 await pilot.press("enter")
 
+                # Open HF URL modal via 'h', enter a catalog model URL and confirm
+                await pilot.press("h")
+                await pilot.pause()
+                await pilot.press("q", "w", "e", "n", "3", ":", "8", "b", "enter")
+                await pilot.pause()
+
                 # Reset family to 'all' and verify Russian layout hotkeys (ь=m, й=q, с=c)
                 while tui.active_family != "all":
                     await pilot.press("f")
