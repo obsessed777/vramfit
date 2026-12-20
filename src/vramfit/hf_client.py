@@ -86,8 +86,8 @@ def fetch_hf_config(
     except HTTPError as exc:
         if exc.code in (401, 403):
             raise ModelConfigError(
-                f"Access denied for '{model_id}' (HTTP {exc.code}). "
-                "This model may be gated — set the HF_TOKEN environment variable."
+                f"Model '{model_id}' not found or access denied (HTTP {exc.code}). "
+                "Check the repo name, or set the HF_TOKEN environment variable if it is gated/private."
             ) from exc
         if exc.code == 404:
             raise ModelConfigError(
