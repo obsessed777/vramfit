@@ -1,5 +1,8 @@
 from __future__ import annotations
 
+import platform
+import shutil
+import subprocess
 from dataclasses import dataclass
 
 from rich.text import Text
@@ -104,6 +107,46 @@ def _hours_label(hours: float) -> str:
     if hours < 24.0:
         return f"~{hours:.1f}h"
     return f"~{hours / 24.0:.1f}d"
+
+
+def _copy_to_system_clipboard(text: str) -> bool:
+    """Copy text to the native OS clipboard (Windows clip, macOS pbcopy, Linux wl-copy/xclip)."""
+    system = platform.system()
+    try:
+        if system == "Windows":
+            proc = subprocess.run(
+                ["clip"],
+                input=text.encode("utf-8"),
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                timeout=2.0,
+                check=False,
+            )
+            return proc.returncode == 0
+        if system == "Darwin" and shutil.which("pbcopy"):
+            proc = subprocess.run(
+                ["pbcopy"],
+                input=text.encode("utf-8"),
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                timeout=2.0,
+                check=False,
+            )
+            return proc.returncode == 0
+        for cmd in (["wl-copy"], ["xclip", "-selection", "clipboard"], ["xsel", "-b", "-i"]):
+            if shutil.which(cmd[0]):
+                proc = subprocess.run(
+                    cmd,
+                    input=text.encode("utf-8"),
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                    timeout=2.0,
+                    check=False,
+                )
+                return proc.returncode == 0
+    except (OSError, subprocess.SubprocessError):
+        return False
+    return False
 
 
 class GpuPickerModal(ModalScreen[GpuSpec | None]):
@@ -697,6 +740,11 @@ class VramfitTUI(App[None]):
     def on_data_table_row_highlighted(self, event: DataTable.RowHighlighted) -> None:
         self._update_selected(event.cursor_row)
 
+    def on_data_table_row_selected(self, event: DataTable.RowSelected) -> None:
+        # DataTable consumes Enter and emits RowSelected — trigger copy here
+        self._update_selected(event.cursor_row)
+        self.action_copy_command()
+
     def on_input_changed(self, event: Input.Changed) -> None:
         if event.input.id == "search-input":
             self._search_query = event.value
@@ -757,10 +805,15 @@ class VramfitTUI(App[None]):
     def action_copy_command(self) -> None:
         if not self._current_cmd:
             return
+        copied_native = _copy_to_system_clipboard(self._current_cmd)
         try:
+            # Also emit OSC 52 for SSH / remote terminals
             self.copy_to_clipboard(self._current_cmd)
-            self.notify(f"Copied: {self._current_cmd}", title="Copied", timeout=3)
         except Exception:
+            pass
+        if copied_native:
+            self.notify(f"Copied to clipboard: {self._current_cmd}", title="Copied", timeout=3)
+        else:
             self.notify(self._current_cmd, title="Run Command", timeout=4)
 
 
