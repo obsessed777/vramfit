@@ -4,7 +4,7 @@ from dataclasses import replace
 
 from vramfit.catalog import find_catalog_model
 from vramfit.gpus import GPU_CATALOG, detect_local_gpu, get_comparison_gpus, resolve_gpu
-from vramfit.hf_client import ModelConfigError, load_model_spec
+from vramfit.hf_client import ModelConfigError, load_model_spec, normalize_hf_model_id
 from vramfit.memory import estimate_memory
 from vramfit.models import (
     EstimateReport,
@@ -19,7 +19,7 @@ from vramfit.perf import evaluate_gpu_fit
 from vramfit.recommender import recommend_models
 from vramfit.solver import solve_fit_limits
 
-__version__ = "0.1.0"
+__version__ = "0.2.0"
 __all__ = [
     "EstimateReport",
     "FitLimits",
@@ -58,11 +58,12 @@ def estimate(
     if isinstance(model, ModelSpec):
         spec = model
     else:
-        catalog_hit = find_catalog_model(model)
+        normalized = normalize_hf_model_id(model)
+        catalog_hit = find_catalog_model(normalized)
         spec = (
             catalog_hit.spec
             if catalog_hit is not None
-            else load_model_spec(model, use_cache=use_cache, hf_token=hf_token)
+            else load_model_spec(normalized, use_cache=use_cache, hf_token=hf_token)
         )
     target_gpu = (
         gpu

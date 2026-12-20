@@ -21,7 +21,7 @@ from vramfit.render import (
     render_recommendations,
 )
 
-KNOWN_SUBCOMMANDS = {"check", "pick", "gpus", "models"}
+KNOWN_SUBCOMMANDS = {"check", "pick", "gpus", "models", "ui"}
 
 
 def _preprocess_argv(argv: list[str]) -> list[str]:
@@ -305,6 +305,37 @@ def models(
         console.print_json(json.dumps(payload))
     else:
         render_model_list(items, family=family, task=task, console=console)
+
+
+@app.command()
+def ui(
+    gpu_words: Optional[list[str]] = typer.Argument(
+        None,
+        help="Optional GPU name (auto-detects local GPU if omitted)",
+    ),
+    gpu: Optional[str] = typer.Option(
+        None, "--gpu", "-g", help="Optional GPU profile to start with"
+    ),
+) -> None:
+    """Launch the interactive Tokyo Night TUI (search, filter, live VRAM inspector)."""
+    from vramfit.tui import run_tui
+
+    gpu_parts = [p for p in [gpu, *(gpu_words or [])] if p]
+    gpu_query = " ".join(gpu_parts).strip()
+    auto_detected = False
+    target_gpu: GpuSpec | None = None
+
+    try:
+        if gpu_query and gpu_query.lower() != "auto":
+            target_gpu = _resolve_gpu_interactive(gpu_query, as_json=False)
+        else:
+            target_gpu = detect_local_gpu()
+            auto_detected = target_gpu is not None
+    except ValueError as exc:
+        console.print(f"[bold red]Error:[/bold red] {exc}")
+        raise typer.Exit(code=1) from exc
+
+    run_tui(target_gpu, auto_detected=auto_detected)
 
 
 if __name__ == "__main__":

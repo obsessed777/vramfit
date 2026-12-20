@@ -172,7 +172,8 @@ def estimate_memory(
 
     # Mode-appropriate defaults
     if mode_norm == "inference":
-        q = _validate_choice("quant", quant or "fp16", QUANT_BYTES_PER_PARAM, QUANT_ALIASES)
+        inferred_quant = quant or spec.default_quant or "fp16"
+        q = _validate_choice("quant", inferred_quant, QUANT_BYTES_PER_PARAM, QUANT_ALIASES)
         kq = _validate_choice("kv_quant", kv_quant or "fp16", KV_QUANT_BYTES, QUANT_ALIASES)
         weights_gb = calc_weights_gb(spec, q)
         kv_cache_gb = calc_kv_cache_gb(spec, ctx=ctx, batch_size=batch_size, kv_quant=kq)

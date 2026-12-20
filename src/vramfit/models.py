@@ -55,6 +55,7 @@ class ModelSpec:
     num_experts: int = 1
     num_active_experts: int = 1
     is_gated_mlp: bool = True
+    default_quant: str | None = None
 
     @property
     def is_moe(self) -> bool:

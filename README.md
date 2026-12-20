@@ -11,10 +11,21 @@
 
 ## Why `vramfit`?
 
-- **Zero heavy dependencies** — pure Python (`typer` + `rich`), pulls only the ~2 KB `config.json` from Hugging Face (and caches it locally).
+- **Zero PyTorch required** — lightweight Python (`typer` + `rich` + `textual`), pulls only the ~2 KB `config.json` from Hugging Face (works on day zero for any new HF model or pasted HF URL, with local caching and pre-quantized AWQ/GPTQ/FP8 detection).
 - **Accurate transformer math** — accounts for GQA/MQA KV-cache, SwiGLU vs standard MLP, tied embeddings, MoE active vs total parameters, LoRA/QLoRA adapters, AdamW / 8-bit AdamW states, and gradient checkpointing.
-- **Smart GPU advisor (`vramfit pick`)** — tell it your GPU (and optionally a model family or task), and it instantly picks the **Sweet Spot**, **Max Quality**, and **Fastest** open-weight models with optimal quantization and context length.
+- **Interactive TUI (`vramfit ui`)** — live Tokyo Night terminal UI with instant search, GPU switcher, Inference/QLoRA/LoRA toggle, and real-time memory breakdown inspector.
+- **Smart GPU advisor (`vramfit pick`)** — auto-detects your GPU (`nvidia-smi` / Apple Silicon) and picks the **Sweet Spot**, **Max Quality**, and **Fastest** open-weight models from 33+ curated models (Qwen 3, Qwen 3 MoE, Gemma 3, Llama 3, DeepSeek R1, Mistral, Phi-4) across 39 GPU profiles (NVIDIA RTX 20–50, AMD RX 7000, Apple Silicon, Datacenter A100/H100/H200/B200).
 - **CLI + Python API + `--json`** — use it in your terminal or import it in training scripts before hitting `CUDA Out of Memory`.
+
+## Interactive TUI (`vramfit ui`)
+
+```bash
+vramfit ui
+# or start with any GPU
+vramfit ui rtx 4090
+```
+
+![vramfit interactive TUI](assets/tui.jpg)
 
 ## Installation
 
@@ -32,17 +43,17 @@ pip install -e .
 
 ## Quick Start
 
-### 1. Check any Hugging Face model (Inference / QLoRA / LoRA / Full)
+### 1. Check any Hugging Face model, URL, or short name (Inference / QLoRA / LoRA / Full)
 
 ```bash
-# Inference with 4-bit quantization
-vramfit check meta-llama/Llama-3.1-8B-Instruct --quant q4_k_m --ctx 8192 --gpu rtx3060
+# Shorthand works offline for catalog models (no `check` subcommand needed!)
+vramfit qwen3:8b -q 4bit --ctx 8192
 
-# QLoRA fine-tuning with training time estimate for 10M tokens
-vramfit check meta-llama/Llama-3.1-8B-Instruct --mode qlora --ctx 8192 --gpu rtx4090 --tokens 10M
+# Paste any full Hugging Face URL directly
+vramfit https://huggingface.co/Qwen/Qwen3-14B --mode qlora --ctx 8192 --gpu rtx 4090 --tokens 10M
 
-# Works with local config.json files too (offline)
-vramfit check ./config.json --mode lora --gpu a100
+# Works with local config.json files too
+vramfit check ./config.json --mode lora --gpu a100 80gb
 ```
 
 ### 2. Auto-pick the best model for your GPU (`vramfit pick`)

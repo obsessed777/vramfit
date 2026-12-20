@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 from pathlib import Path
 from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
@@ -10,6 +11,20 @@ from vramfit.models import ModelSpec
 
 HF_CONFIG_URL = "https://huggingface.co/{model_id}/resolve/main/config.json"
 DEFAULT_CACHE_DIR = Path.home() / ".cache" / "vramfit"
+
+_HF_URL_RE = re.compile(
+    r"^https?://(?:www\.)?huggingface\.co/([^/\s]+/[^/\s]+)(?:/.*)?$",
+    re.IGNORECASE,
+)
+
+
+def normalize_hf_model_id(raw: str) -> str:
+    """Extract 'org/repo' from full Hugging Face URLs, or return the cleaned input."""
+    cleaned = raw.strip().rstrip("/")
+    match = _HF_URL_RE.match(cleaned)
+    if match:
+        return match.group(1)
+    return cleaned
 
 # Architectures that use standard 2-matrix MLP instead of 3-matrix gated MLP (SwiGLU/GeGLU).
 NON_GATED_ARCHITECTURES = {
@@ -50,6 +65,7 @@ def fetch_hf_config(
         except (OSError, json.JSONDecodeError) as exc:
             raise ModelConfigError(f"Failed to read local config '{local_path}': {exc}") from exc
 
+    model_id = normalize_hf_model_id(model_id)
     cached = _cache_path(model_id, cache_dir)
     if use_cache and cached.is_file():
         try:
@@ -164,8 +180,21 @@ def parse_hf_config(model_id: str, config: dict) -> ModelSpec:
     tie_word_embeddings = bool(cfg.get("tie_word_embeddings", False))
     is_gated_mlp = model_type not in NON_GATED_ARCHITECTURES
 
+    # Detect pre-quantized Hugging Face checkpoints (AWQ, GPTQ, bitsandbytes, FP8)
+    default_quant: str | None = None
+    qcfg = config.get("quantization_config") or cfg.get("quantization_config")
+    if isinstance(qcfg, dict):
+        qmethod = str(qcfg.get("quant_method", "")).lower()
+        bits = qcfg.get("bits")
+        if qcfg.get("load_in_4bit") or bits == 4 or qmethod in ("awq", "gptq"):
+            default_quant = "nf4" if qmethod == "bitsandbytes" else "int4"
+        elif qcfg.get("load_in_8bit") or bits == 8:
+            default_quant = "int8"
+        elif "fp8" in qmethod or "fbgemm_fp8" in qmethod:
+            default_quant = "fp8"
+
     return ModelSpec(
-        model_id=model_id,
+        model_id=normalize_hf_model_id(model_id),
         architecture=architecture,
         hidden_size=int(hidden_size),
         num_layers=int(num_layers),
@@ -179,6 +208,7 @@ def parse_hf_config(model_id: str, config: dict) -> ModelSpec:
         num_experts=num_experts,
         num_active_experts=num_active_experts,
         is_gated_mlp=is_gated_mlp,
+        default_quant=default_quant,
     )
 
 

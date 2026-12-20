@@ -19,22 +19,22 @@
 
 ---
 
-## Следующий шаг (v0.2 — до релиза на GitHub / PyPI)
-- [x] **Авто-определение локальной GPU** (`nvidia-smi` на Windows/Linux, `sysctl` на macOS), чтобы `vramfit pick` работал вообще без флага `-g`.
-- [x] **Обновить каталог моделей (`catalog.py`):** добавить свежие **Qwen 3** (4B, 8B, 14B, 32B, 30B-A3B MoE) и **Gemma 3** (4B, 12B, 27B).
-- [ ] **Упаковка под релиз:**
-  - `git init` и пуш на GitHub;
-  - записать короткую GIF-демку в шапку `README.md`;
-  - опубликовать пакет в PyPI (`pip install vramfit`);
-  - написать короткий пост с демкой на `r/LocalLLaMA`.
+## Выполнено в v0.2 (релизная версия)
+- [x] **Авто-определение локальной GPU** (`nvidia-smi` на Windows/Linux, `sysctl` на macOS), чтобы `vramfit pick` и `vramfit ui` работали вообще без флага `-g`.
+- [x] **Расширенный каталог моделей (33 модели):** добавлены **Qwen 3** (1.7B, 4B, 8B, 14B, 32B, 30B-A3B MoE), **Gemma 3** (4B, 12B, 27B), **Llama 3.2 1B**, **Mistral Nemo 12B**, **Codestral 22B**, **Phi-4 Mini** + команда `vramfit models`.
+- [x] **Расширенная база видеокарт (39 GPU):** NVIDIA GTX 1660 / RTX 20–50 серий, AMD RX 7800XT/7900XT/7900XTX, Apple Silicon M1–M4 Pro/Max/Ultra (16–192 ГБ), Datacenter (T4, L4, A10G, A40, L40S, A100, H100, H200, B200).
+- [x] **Интерактивный TUI (`vramfit ui`)** на Textual — живой поиск, переключение GPU/Mode/Quant/Ctx, инспектор памяти справа, копирование команды по `Enter`.
+- [x] **Улучшенный парсер Hugging Face:** поддержка полных URL с `huggingface.co`, авто-определение пре-квантизированных чекпоинтов (`AWQ`/`GPTQ`/`bitsandbytes`/`FP8`), короткие имена (`vramfit qwen3:8b`).
+- [x] **22 теста** (включая сценарии «новичков» и headless-тест TUI).
+- [x] **Выложено на GitHub:** `https://github.com/obsessed777/vramfit`
 
 ---
 
-## Бэклог (отложено на v0.3+)
-- [ ] **Интерактивный TUI** (`vramfit ui` на базе `textual`) — отложено, пока фокус на полезности и точности расчётов.
+## Бэклог (если захочется развивать дальше, v0.3+)
+- [ ] Публикация в PyPI (`pip install vramfit`) и пост на `r/LocalLLaMA`.
 - [ ] **Multi-GPU** (`--num-gpus 2/4/8`, Tensor Parallel / Data Parallel).
-- [ ] **CPU/RAM Offloading** — оценка скорости, когда модель чуть не влезает в VRAM (актуально для 8–12 ГБ карт).
-- [ ] **Веб-демка на Hugging Face Spaces** поверх нашей же библиотеки `vramfit` (чтобы люди могли потыкать без установки).
+- [ ] **CPU/RAM Offloading** — оценка скорости при частичной выгрузке слоёв в ОЗУ.
+- [ ] **Веб-демка на Hugging Face Spaces** поверх библиотеки `vramfit`.
 
 ---
 

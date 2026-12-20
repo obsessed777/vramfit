@@ -7,6 +7,26 @@ OPEN_MODEL_CATALOG: tuple[CatalogModel, ...] = (
     # --- Qwen 3 family (2025) ---
     CatalogModel(
         spec=ModelSpec(
+            model_id="Qwen/Qwen3-1.7B",
+            architecture="Qwen3ForCausalLM",
+            hidden_size=2048,
+            num_layers=28,
+            num_attention_heads=16,
+            num_kv_heads=8,
+            intermediate_size=6144,
+            vocab_size=151936,
+            max_position_embeddings=40960,
+            head_dim=128,
+            tie_word_embeddings=True,
+        ),
+        family="qwen",
+        display_name="Qwen 3 1.7B",
+        quality_score=58.0,
+        tasks=("general", "chat", "reasoning"),
+        ollama_tag="qwen3:1.7b",
+    ),
+    CatalogModel(
+        spec=ModelSpec(
             model_id="Qwen/Qwen3-4B",
             architecture="Qwen3ForCausalLM",
             hidden_size=2560,
@@ -257,7 +277,27 @@ OPEN_MODEL_CATALOG: tuple[CatalogModel, ...] = (
         tasks=("general", "chat", "coding"),
         ollama_tag="qwen2.5:72b",
     ),
-    # --- Llama 3 family ---
+    # --- Llama 3 / 4 family ---
+    CatalogModel(
+        spec=ModelSpec(
+            model_id="meta-llama/Llama-3.2-1B-Instruct",
+            architecture="LlamaForCausalLM",
+            hidden_size=2048,
+            num_layers=16,
+            num_attention_heads=32,
+            num_kv_heads=8,
+            intermediate_size=8192,
+            vocab_size=128256,
+            max_position_embeddings=131072,
+            head_dim=64,
+            tie_word_embeddings=True,
+        ),
+        family="llama",
+        display_name="Llama 3.2 1B",
+        quality_score=52.0,
+        tasks=("general", "chat"),
+        ollama_tag="llama3.2:1b",
+    ),
     CatalogModel(
         spec=ModelSpec(
             model_id="meta-llama/Llama-3.2-3B-Instruct",
@@ -517,6 +557,44 @@ OPEN_MODEL_CATALOG: tuple[CatalogModel, ...] = (
     ),
     CatalogModel(
         spec=ModelSpec(
+            model_id="mistralai/Mistral-Nemo-Instruct-2407",
+            architecture="MistralForCausalLM",
+            hidden_size=5120,
+            num_layers=40,
+            num_attention_heads=32,
+            num_kv_heads=8,
+            intermediate_size=14336,
+            vocab_size=131072,
+            max_position_embeddings=131072,
+            head_dim=128,
+        ),
+        family="mistral",
+        display_name="Mistral Nemo 12B",
+        quality_score=80.0,
+        tasks=("general", "chat"),
+        ollama_tag="mistral-nemo:12b",
+    ),
+    CatalogModel(
+        spec=ModelSpec(
+            model_id="mistralai/Codestral-22B-v0.1",
+            architecture="MistralForCausalLM",
+            hidden_size=6144,
+            num_layers=56,
+            num_attention_heads=48,
+            num_kv_heads=8,
+            intermediate_size=16384,
+            vocab_size=32768,
+            max_position_embeddings=32768,
+            head_dim=128,
+        ),
+        family="mistral",
+        display_name="Codestral 22B",
+        quality_score=88.5,
+        tasks=("coding",),
+        ollama_tag="codestral:22b",
+    ),
+    CatalogModel(
+        spec=ModelSpec(
             model_id="mistralai/Mistral-Small-24B-Instruct-2501",
             architecture="MistralForCausalLM",
             hidden_size=5120,
@@ -535,6 +613,26 @@ OPEN_MODEL_CATALOG: tuple[CatalogModel, ...] = (
         ollama_tag="mistral-small:24b",
     ),
     # --- Phi family ---
+    CatalogModel(
+        spec=ModelSpec(
+            model_id="microsoft/Phi-4-mini-instruct",
+            architecture="Phi3ForCausalLM",
+            hidden_size=3072,
+            num_layers=32,
+            num_attention_heads=24,
+            num_kv_heads=8,
+            intermediate_size=8192,
+            vocab_size=200064,
+            max_position_embeddings=131072,
+            head_dim=128,
+            tie_word_embeddings=True,
+        ),
+        family="phi",
+        display_name="Phi-4 Mini 3.8B",
+        quality_score=71.5,
+        tasks=("general", "chat", "reasoning"),
+        ollama_tag="phi4-mini:3.8b",
+    ),
     CatalogModel(
         spec=ModelSpec(
             model_id="microsoft/phi-4",
