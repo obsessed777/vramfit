@@ -419,7 +419,7 @@ class VramfitTUI(App[None]):
 
     /* Left Panel: Models Table */
     #models-box {
-        width: 60%;
+        width: 63%;
         height: 1fr;
         background: #0f111a;
         border: round #3b4261;
@@ -445,6 +445,13 @@ class VramfitTUI(App[None]):
     DataTable {
         height: 1fr;
         background: #0f111a;
+        overflow-x: hidden;
+        scrollbar-size-vertical: 1;
+        scrollbar-size-horizontal: 0;
+        scrollbar-background: #0f111a;
+        scrollbar-color: #3b4261;
+        scrollbar-color-hover: #56d4dd;
+        scrollbar-color-active: #56d4dd;
     }
     DataTable > .datatable--header {
         background: #0f111a;
@@ -459,7 +466,7 @@ class VramfitTUI(App[None]):
 
     /* Right Column: Stacked VRAM Breakdown + Limits & Run */
     #right-col {
-        width: 40%;
+        width: 37%;
         height: 1fr;
     }
     #breakdown-box {
